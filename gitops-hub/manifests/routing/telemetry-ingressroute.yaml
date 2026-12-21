@@ -1,0 +1,66 @@
+# Telemetry entry point: the Alloy agents of the workload clusters push metrics, logs and traces here.
+# Only the 5 write paths are routed: any other path (reads, admin API) answers 404.
+# Middleware order: IP filter first (403), then authentication (401).
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: telemetry
+  namespace: monitoring
+  annotations:
+    kubernetes.io/ingress.class: traefik
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    # Metrics: Prometheus remote_write to the Mimir gateway (Service port 80, pod 8080).
+    - kind: Rule
+      match: "Host(`telemetry.devops.example.com`) && Path(`/api/v1/push`)"
+      middlewares:
+        - name: telemetry-ip-allowlist
+        - name: telemetry-auth
+      services:
+        - name: mimir-gateway
+          namespace: monitoring
+          port: 80
+    # Logs: Loki push API to the Loki gateway (Service port 80, pod 8080).
+    - kind: Rule
+      match: "Host(`telemetry.devops.example.com`) && Path(`/loki/api/v1/push`)"
+      middlewares:
+        - name: telemetry-ip-allowlist
+        - name: telemetry-auth
+      services:
+        - name: loki-gateway
+          namespace: monitoring
+          port: 80
+    # OTLP logs (alloy-otlp collector of the clusters): native OTLP path of the Loki gateway.
+    - kind: Rule
+      match: "Host(`telemetry.devops.example.com`) && Path(`/otlp/v1/logs`)"
+      middlewares:
+        - name: telemetry-ip-allowlist
+        - name: telemetry-auth
+      services:
+        - name: loki-gateway
+          namespace: monitoring
+          port: 80
+    # OTLP metrics (alloy-otlp collector of the clusters): native OTLP path of the Mimir gateway.
+    - kind: Rule
+      match: "Host(`telemetry.devops.example.com`) && Path(`/otlp/v1/metrics`)"
+      middlewares:
+        - name: telemetry-ip-allowlist
+        - name: telemetry-auth
+      services:
+        - name: mimir-gateway
+          namespace: monitoring
+          port: 80
+    # Traces: OTLP HTTP to Tempo (port 4318). No OTLP gRPC: Alloy sends over HTTP (otelcol.exporter.otlphttp).
+    - kind: Rule
+      match: "Host(`telemetry.devops.example.com`) && Path(`/v1/traces`)"
+      middlewares:
+        - name: telemetry-ip-allowlist
+        - name: telemetry-auth
+      services:
+        - name: tempo
+          namespace: monitoring
+          port: 4318
+  tls:
+    secretName: telemetry-secret-tls

@@ -1,0 +1,46 @@
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ""
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+# - name: gitlab-registry-creds
+
+replicaCount: 1
+
+service:
+  type: ClusterIP
+  port: 8080
+  targetPort: 8080
+
+resources: {}
+
+# Environment variables as a list, full Kubernetes syntax (valueFrom allowed).
+env: []
+# - name: ASPNETCORE_ENVIRONMENT
+#   value: "Development"
+
+# Environment variables as a map, for plain values. Merged with env.
+envVars: {}
+#  ASPNETCORE_ENVIRONMENT: "Development"
+
+# Name of a Kubernetes Secret (e.g. synced from OpenBao) mounted as environment variables through envFrom.
+envFromSecret: ""
+
+ingress:
+  enabled: false
+  host: ""
+  className: ""
+  annotations: {}
+  tls: false
+  tlsSecretName: ""
+
+serviceAccount:
+  create: false
+  name: ""
+
+livenessProbe: {}
+readinessProbe: {}

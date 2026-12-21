@@ -1,0 +1,106 @@
+gitlabUrl: "https://gitlab.example.com"
+
+# Manager pods: target the nodes that allow rootless Buildah (job pods: see node_selector below, see docs/gitlab-runner.md)
+nodeSelector:
+  buildah-rootless: "true"
+tolerations:
+  - key: "buildah-rootless"
+    operator: "Equal"
+    value: "true"
+    effect: "NoSchedule"
+
+# The token is never in clear text here. Secret created by bootstrap-hub (--tags gitlab-runner), referenced by name only.
+runners:
+  secret: gitlab-runner-token
+  config: |
+    [[runners]]
+      [runners.feature_flags]
+        FF_USE_ADVANCED_POD_SPEC_CONFIGURATION = true
+      [runners.kubernetes]
+        namespace = "gitlab-runners"
+        image = "alpine:3.22"
+        privileged = false
+        pull_policy = ["always", "if-not-present"]
+        cpu_request = "500m"
+        memory_request = "1Gi"
+        cpu_limit = "2"
+        memory_limit = "4Gi"
+        [runners.kubernetes.node_selector]
+          "buildah-rootless" = "true"
+        [runners.kubernetes.node_tolerations]
+          "buildah-rootless=true" = "NoSchedule"
+        [[runners.kubernetes.pod_spec]]
+          name = "buildah-rootless"
+          patch_type = "strategic"
+          patch = '''
+            hostUsers: false
+            securityContext:
+              seccompProfile:
+                type: Localhost
+                localhostProfile: profiles/buildah-rootless.json
+            volumes:
+              - name: containers-storage
+                emptyDir: {}
+              - name: buildah-storage-conf
+                configMap:
+                  name: buildah-storage
+            containers:
+              - name: build
+                env:
+                  - name: CONTAINERS_STORAGE_CONF
+                    value: /etc/containers/storage.conf
+                volumeMounts:
+                  - name: containers-storage
+                    mountPath: /var/lib/containers
+                  - name: buildah-storage-conf
+                    mountPath: /etc/containers/storage.conf
+                    subPath: storage.conf
+          '''
+
+# 16 concurrent jobs max, matching the capacity of the Buildah nodes.
+concurrent: 16
+
+# 2 manager replicas for HA: if the pod polling GitLab goes down, no new job is picked up until it restarts.
+replicas: 2
+
+rbac:
+  create: true
+  # Minimal permissions from the official documentation (docs.gitlab.com/runner/executors/kubernetes, "Configure runner API permissions"), for the current configuration (no autoscaler, no namespace_per_job, no pod_disruption_budget). Replaces the chart's *.*.* default when rules is empty, which made the ArgoCD sync fail (escalation check: hub-deployer cannot create a Role broader than its own rights).
+  rules:
+    - apiGroups: [""]
+      resources: ["pods"]
+      verbs: ["create", "delete", "get", "list", "watch"]
+    - apiGroups: [""]
+      resources: ["pods/exec"]
+      verbs: ["create", "delete", "get", "patch"]
+    - apiGroups: [""]
+      resources: ["pods/attach"]
+      verbs: ["create", "delete", "get", "patch"]
+    - apiGroups: [""]
+      resources: ["pods/log"]
+      verbs: ["get", "list"]
+    - apiGroups: [""]
+      resources: ["events"]
+      verbs: ["list", "watch"]
+    - apiGroups: [""]
+      resources: ["secrets"]
+      verbs: ["create", "delete", "get", "update"]
+    - apiGroups: [""]
+      resources: ["serviceaccounts"]
+      verbs: ["get"]
+    - apiGroups: [""]
+      resources: ["services"]
+      verbs: ["create", "get"]
+
+extraObjects:
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: buildah-storage
+      namespace: gitlab-runners
+    data:
+      storage.conf: |
+        [storage]
+        driver = "overlay"
+        runroot = "/run/containers/storage"
+        graphroot = "/var/lib/containers/storage"

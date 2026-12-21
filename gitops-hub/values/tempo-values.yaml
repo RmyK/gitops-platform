@@ -1,0 +1,66 @@
+# Tempo, monolithic mode: a single pod, no replication possible. Traces are durable in S3.
+# Each pod stop loses about 1 to 2 minutes of traces: accepted risk, for lack of persistent storage for Kafka,
+# mandatory in microservices mode since Tempo 3. See docs/monitoring.md, "Why not Tempo's microservices mode".
+# Chart grafana-community/tempo (grafana/tempo and grafana/tempo-distributed are deprecated).
+
+# Do not raise: replicas would not share their recent data (the "scalable monolithic" mode is gone in Tempo 3).
+replicas: 1
+
+tempo:
+  # One tenant per cluster, X-Scope-OrgID header mandatory.
+  multitenancyEnabled: true
+  # Nothing is sent to Grafana Labs.
+  reportingEnabled: false
+  # 30 days, shared by every tenant, to adjust to the filling of tempo-traces (bucket quota).
+  retention: 720h
+
+  # S3 credentials (TRACES_*), created by bootstrap-hub (config-playbook.yaml, tag monitoring), read through ${...}.
+  # Unlike Mimir and Loki, the chart does not pass expand-env on its own.
+  extraArgs:
+    config.expand-env: true
+  extraEnvFrom:
+    - secretRef:
+        name: tempo-s3
+
+  storage:
+    trace:
+      backend: s3
+      s3:
+        bucket: tempo-traces
+        endpoint: s3.example.com
+        region: us-east-1
+        forcepathstyle: true
+        access_key: ${TRACES_ACCESS_KEY_ID}
+        secret_key: ${TRACES_SECRET_ACCESS_KEY}
+      wal:
+        path: /var/tempo/wal
+
+  # Alloy sends OTLP. The chart's Jaeger receivers stay enabled: the template breaks if they are removed.
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+
+  # Metrics computed from traces (rate, errors, latency, service graph): add series to Mimir.
+  # To enable if the need is confirmed in use.
+  metricsGenerator:
+    enabled: false
+
+  extraVolumeMounts:
+    - name: data
+      mountPath: /var/tempo
+
+# Without persistence, the chart mounts no volume: without this emptyDir, a mere container crash
+# would erase the traces not yet sent to S3.
+persistence:
+  enabled: false
+extraVolumes:
+  - name: data
+    emptyDir: {}
+
+# No access to the Kubernetes API, like Grafana and Loki.
+serviceAccount:
+  automountServiceAccountToken: false

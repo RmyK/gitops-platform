@@ -1,0 +1,38 @@
+---
+argument_specs:
+  main:
+    short_description: Creates the ArgoCD identity and its permissions, without any cluster-scoped resource.
+    options:
+      argocd_rbac_context:
+        type: str
+        required: true
+        description: Kubeconfig context of the target cluster.
+      argocd_rbac_sa_namespace:
+        type: str
+        required: true
+        description: Namespace of the ServiceAccount and its token.
+      argocd_rbac_namespaces:
+        type: list
+        elements: str
+        required: true
+        description: Namespaces ArgoCD deploys to. Each one gets the Role and the RoleBinding.
+      argocd_rbac_service_account:
+        type: str
+        default: argocd-manager
+        description: Name of the ServiceAccount.
+      argocd_rbac_token_secret:
+        type: str
+        default: argocd-manager-token
+        description: Name of the Secret holding the long-lived token.
+      argocd_rbac_role:
+        type: str
+        default: argocd-deployer
+        description: Name of the Role.
+      argocd_rbac_role_binding:
+        type: str
+        default: argocd-deployer-binding
+        description: Name of the RoleBinding.
+      argocd_rbac_role_rules:
+        type: list
+        elements: dict
+        description: Rules of the Role. The default value is in defaults/main.yml.

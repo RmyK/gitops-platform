@@ -1,0 +1,132 @@
+# Loki, without persistent volume (emptyDir): all durable state is in S3. See docs/monitoring.md.
+# Chart grafana-community/loki (grafana/loki now targets Grafana Enterprise Logs).
+
+# Every pod does everything (ingestion, queries, compaction). SimpleScalable is deprecated (removed in Loki 4),
+# Distributed is oversized for the hub's volume.
+deploymentMode: Monolithic
+
+global:
+  # The hub's DNS Service is called coredns, not kube-dns (the chart's default): the nginx gateway uses it as resolver.
+  dnsService: coredns
+  # S3 credentials (CHUNKS_*, RULER_*), created by bootstrap-hub (config-playbook.yaml, tag monitoring).
+  # Read in the config through ${...}: the chart passes -config.expand-env=true.
+  extraEnvFrom:
+    - secretRef:
+        name: loki-s3
+
+loki:
+  # Multi-tenant: one tenant per cluster, X-Scope-OrgID header mandatory.
+  auth_enabled: true
+
+  # Nothing is sent to Grafana Labs.
+  analytics:
+    reporting_enabled: false
+
+  commonConfig:
+    replication_factor: 3
+
+  # NEVER CHANGE NOR DELETE AN EXISTING ENTRY, date included: Loki uses it to read back the logs already
+  # stored, which would become unreachable (while still in S3). To change the format: ADD an entry
+  # with a future date. See docs/monitoring.md, "Loki index schema".
+  schemaConfig:
+    configs:
+      - from: "2026-12-01"
+        store: tsdb
+        object_store: s3
+        schema: v13
+        index:
+          prefix: loki_index_
+          period: 24h
+
+  # Bucket of the logs and the index. The ruler's has its own credentials: see structuredConfig.
+  storage:
+    type: s3
+    bucketNames:
+      chunks: loki-chunks
+      ruler: loki-ruler
+    s3:
+      endpoint: s3.example.com
+      region: us-east-1
+      s3ForcePathStyle: true
+      accessKeyId: ${CHUNKS_ACCESS_KEY_ID}
+      secretAccessKey: ${CHUNKS_SECRET_ACCESS_KEY}
+
+  ingester:
+    wal:
+      # emptyDir: a stopped pod loses its disk. In-memory logs are therefore flushed to S3 on every clean stop,
+      # during terminationGracePeriodSeconds (see below).
+      flush_on_shutdown: true
+
+  # Retention is only applied if the compactor is in charge of it (otherwise retention_period is ignored).
+  compactor:
+    retention_enabled: true
+    delete_request_store: s3
+  limits_config:
+    # Starting retention, shared by every tenant, to adjust to the filling of loki-chunks (bucket quota).
+    # Per-tenant ingestion limits: Loki's defaults.
+    retention_period: 30d
+
+  structuredConfig:
+    ruler:
+      storage:
+        type: s3
+        s3:
+          bucketnames: loki-ruler
+          endpoint: s3.example.com
+          region: us-east-1
+          s3forcepathstyle: true
+          access_key_id: ${RULER_ACCESS_KEY_ID}
+          secret_access_key: ${RULER_SECRET_ACCESS_KEY}
+
+# Name the chart gives to the Monolithic mode.
+singleBinary:
+  replicas: 3
+  persistence:
+    enabled: false
+  # Time left for the flush to S3 on stop (flush_on_shutdown). The chart's default (30 s) is too short. Do not reduce without checking.
+  terminationGracePeriodSeconds: 300
+  # Without an explicit maxUnavailable, the chart creates no PodDisruptionBudget, even with enabled: true.
+  podDisruptionBudget:
+    enabled: true
+    maxUnavailable: 1
+  # Strictly one pod per node (the Buildah nodes are tainted, the control plane too: 3 schedulable workers).
+  affinity:
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: loki
+              app.kubernetes.io/component: single-binary
+          topologyKey: kubernetes.io/hostname
+
+# Components of the other deployment modes
+backend:
+  replicas: 0
+read:
+  replicas: 0
+write:
+  replicas: 0
+
+# memcached caches: 8 GB and 1 GB of memory by default, out of proportion for the hub's volume.
+chunksCache:
+  enabled: false
+resultsCache:
+  enabled: false
+# DaemonSet generating test logs, and the Helm test pod depending on it.
+lokiCanary:
+  enabled: false
+test:
+  enabled: false
+
+# No access to the Kubernetes API, like Grafana: no sidecar (its Role would read every Secret, see docs/monitoring.md),
+# no ServiceAccount token. namespaced: true avoids the (empty) ClusterRole created by default, refused to hub-deployer.
+sidecar:
+  rules:
+    enabled: false
+rbac:
+  namespaced: true
+serviceAccount:
+  automountServiceAccountToken: false
+# The chart mounts the token at pod level, whatever the ServiceAccount setting: to turn off here too.
+defaults:
+  automountServiceAccountToken: false

@@ -1,0 +1,23 @@
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: grafana-server
+  namespace: monitoring
+  annotations:
+    kubernetes.io/ingress.class: traefik
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - kind: Rule
+      match: "Host(`grafana.devops.example.com`)"
+      middlewares:
+        - name: ip-allowlist
+          namespace: routes
+      services:
+        # The chart's Service: port 80, to the pod's port 3000.
+        - name: grafana
+          namespace: monitoring
+          port: 80
+  tls:
+    secretName: grafana-secret-tls

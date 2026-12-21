@@ -1,0 +1,33 @@
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: flagsmith-server
+  namespace: flagsmith
+  annotations:
+    kubernetes.io/ingress.class: traefik
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    # API: called by the UI (browser) and by the applications' SDKs
+    - kind: Rule
+      match: "Host(`flagsmith.devops.example.com`) && (PathPrefix(`/api/`) || PathPrefix(`/health`))"
+      middlewares:
+        - name: ip-allowlist
+          namespace: routes
+      services:
+        - name: flagsmith-api
+          namespace: flagsmith
+          port: 8000
+    # UI
+    - kind: Rule
+      match: "Host(`flagsmith.devops.example.com`)"
+      middlewares:
+        - name: ip-allowlist
+          namespace: routes
+      services:
+        - name: flagsmith-frontend
+          namespace: flagsmith
+          port: 8080
+  tls:
+    secretName: flagsmith-secret-tls

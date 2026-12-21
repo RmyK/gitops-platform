@@ -1,0 +1,20 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: appproject-sync
+  namespace: argocd
+spec:
+  # project: default, on purpose: this Application manages the "hub" AppProject itself, so it cannot declare project: hub
+  # before that project exists. It stays in default for good, and never manages anything but bootstrap/.
+  project: default
+  source:
+    repoURL: https://gitlab.example.com/platform/gitops/gitops-hub.git
+    targetRevision: main
+    path: bootstrap
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

@@ -1,0 +1,16 @@
+---
+# Name of the cluster: used as the telemetry tenant on the hub side (data lands in tenant "prod").
+cluster_name: prod
+
+# Kubectl context pointing to the cluster. kubectl config get-contexts to find it.
+cluster_context: "prod"
+
+# Namespaces where ArgoCD deploys. Created beforehand by the cluster administrators: this playbook is not allowed to.
+# Must stay aligned with prod_namespaces in bootstrap-hub (group_vars/all.yml), otherwise ArgoCD does not see them.
+cluster_namespaces:
+  - prod-shop-blue
+  - prod-shop-green
+  - monitoring
+
+# Namespace dedicated to CI/CD identities: the ServiceAccount token lives here.
+cluster_sa_namespace: rbac-automation

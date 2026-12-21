@@ -1,0 +1,27 @@
+# Secrets: must never be committed, not even by mistake
+*secret*.yaml
+*.key
+*.pem
+.env
+
+# Local values files, to test before committing the real config
+values-local.yaml
+*.local.yaml
+
+# Kubeconfig, in case one lingers in the repository by mistake
+kubeconfig*
+*.kubeconfig
+
+# Helm artifacts generated locally (helm pull, helm template)
+charts/
+*.tgz
+Chart.lock
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors
+.vscode/
+.idea/
+*.swp

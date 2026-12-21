@@ -1,0 +1,162 @@
+# alloy-logs on the workload clusters (qual, prod): one pod per node, reads the container logs and sends them to the hub.
+# Shared configuration; cluster-specific values (name, credentials): values/agents/<cluster>.yaml.
+# Same collection logic as values/alloy-logs-values.yaml (hub): a change to the collection goes into both.
+# Differences with the hub: sent to https://telemetry.devops.example.com with authentication; no tenant header
+# (Traefik sets it from the username). See docs/monitoring.md, "Agents on the workload clusters".
+# Prerequisites set by the cluster administrators: namespace monitoring labelled privileged (hostPath mounts),
+# ClusterRole monitoring-alloy bound to the alloy-logs ServiceAccount.
+
+rbac:
+  create: false
+crds:
+  create: false
+
+controller:
+  type: daemonset
+  # Every node, control plane included.
+  tolerations:
+    - operator: Exists
+      effect: NoSchedule
+  volumes:
+    extra:
+      - name: pods-logs
+        hostPath:
+          path: /var/log/pods
+      # Read position of each file: on the node, to resume at the right place when the pod is recreated.
+      - name: positions
+        hostPath:
+          path: /run/alloy-logs
+
+alloy:
+  # Nothing is sent to Grafana Labs.
+  enableReporting: false
+  storagePath: /run/alloy-logs
+  mounts:
+    extra:
+      - name: pods-logs
+        mountPath: /var/log/pods
+        readOnly: true
+      - name: positions
+        mountPath: /run/alloy-logs
+  # Log files belong to root.
+  securityContext:
+    runAsUser: 0
+    runAsGroup: 0
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+  configMap:
+    content: |
+      logging {
+        level = "warn"
+      }
+
+      // Pods of the current node only (HOSTNAME = node name, set by the chart).
+      discovery.kubernetes "pods" {
+        role = "pod"
+        selectors {
+          role  = "pod"
+          field = "spec.nodeName=" + sys.env("HOSTNAME")
+        }
+      }
+
+      discovery.relabel "pods" {
+        targets = discovery.kubernetes.pods.targets
+
+        // Namespaces of the cluster administrators: not ours, noise for us.
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          regex         = "infra-.*"
+          action        = "drop"
+        }
+        // GitLab CI job pods: already in GitLab, which masks the secrets there.
+        rule {
+          source_labels = ["__meta_kubernetes_pod_labelpresent_job_runner_gitlab_com_pod"]
+          regex         = "true"
+          action        = "drop"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          target_label  = "container"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_node_name"]
+          target_label  = "node"
+        }
+        // app: the app label, replaced by app.kubernetes.io/name when present.
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_app"]
+          target_label  = "app"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+          regex         = "(.+)"
+          target_label  = "app"
+        }
+        // Container files: /var/log/pods/<namespace>_<pod>_<uid>/<container>/*.log
+        rule {
+          source_labels = ["__meta_kubernetes_pod_uid", "__meta_kubernetes_pod_container_name"]
+          separator     = "/"
+          replacement   = "/var/log/pods/*$1/*.log"
+          target_label  = "__path__"
+        }
+        // Static pods (API server, scheduler...): their directory carries a hash instead of the uid.
+        rule {
+          source_labels = ["__meta_kubernetes_pod_annotationpresent_kubernetes_io_config_hash", "__meta_kubernetes_pod_annotation_kubernetes_io_config_hash", "__meta_kubernetes_pod_container_name"]
+          separator     = "/"
+          regex         = "true/(.*)"
+          replacement   = "/var/log/pods/*$1/*.log"
+          target_label  = "__path__"
+        }
+      }
+
+      local.file_match "pods" {
+        path_targets = discovery.relabel.pods.output
+      }
+
+      loki.source.file "pods" {
+        targets    = local.file_match.pods.targets
+        forward_to = [loki.process.pods.receiver]
+      }
+
+      loki.process "pods" {
+        forward_to = [loki.write.hub.receiver]
+
+        stage.cri { }
+
+        // Loki refuses lines older than 7 days: no point sending them on first start.
+        stage.drop {
+          older_than          = "160h"
+          drop_counter_reason = "too_old"
+        }
+
+        // pod, node and stream stay queryable without creating one Loki stream per value.
+        // Kept as labels: cluster, namespace, container, app.
+        stage.structured_metadata {
+          values = { pod = "", node = "", stream = "" }
+        }
+        stage.label_drop {
+          values = ["pod", "node", "stream", "filename"]
+        }
+      }
+
+      // To the hub. Tenant = username (set by Traefik), no tenant_id here.
+      loki.write "hub" {
+        endpoint {
+          url = "https://telemetry.devops.example.com/loki/api/v1/push"
+          basic_auth {
+            username = sys.env("TELEMETRY_USER")
+            password = sys.env("TELEMETRY_PASSWORD")
+          }
+        }
+        external_labels = { cluster = sys.env("CLUSTER_NAME") }
+      }

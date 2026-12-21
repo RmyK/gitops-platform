@@ -1,0 +1,64 @@
+# OpenBao in HA mode: 3 replicas, integrated Raft storage. Check on every bump: helm show values openbao/openbao --version <version>.
+server:
+  ha:
+    enabled: true
+    replicas: 3
+    raft:
+      enabled: true
+      setNodeId: true
+      # ui = true for the OpenBao web UI (internal use, behind the namespace's NetworkPolicy and the IP allowlist).
+      config: |
+        ui = true
+        listener "tcp" {
+          tls_disable = 1
+          address = "[::]:8200"
+          cluster_address = "[::]:8201"
+        }
+        storage "raft" {
+          path = "/openbao/data"
+          retry_join {
+            leader_api_addr = "http://openbao-0.openbao-internal:8200"
+          }
+          retry_join {
+            leader_api_addr = "http://openbao-1.openbao-internal:8200"
+          }
+          retry_join {
+            leader_api_addr = "http://openbao-2.openbao-internal:8200"
+          }
+        }
+        service_registration "kubernetes" {}
+
+  # NFS storage class (see docs/openbao.md, storage).
+  # A few tens of MB of Raft data per node. volumeClaimTemplates are immutable: grow by patching each PVC.
+  # reclaimPolicy: Delete on this class: switch the PVs to Retain after creation (scripts/retain-nfs-pvs.sh)
+  dataStorage:
+    enabled: true
+    storageClass: nfs-backup
+    size: 2Gi
+
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1
+      memory: 1Gi
+
+  # Spreads the 3 replicas over 3 different nodes: otherwise, losing a single node hosting 2 replicas would break the Raft quorum.
+  affinity: |
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: openbao
+              app.kubernetes.io/instance: openbao
+              component: server
+          topologyKey: kubernetes.io/hostname
+
+# UI enabled on the Service side too: it creates the openbao-ui Service, targeted by the IngressRoute (manifests/routing/), behind the ip-allowlist middleware. See docs/routing.md.
+ui:
+  enabled: true
+
+# Disabled: the agent injector is a cluster-wide mutating webhook, never used in this design: CI jobs read OpenBao through its API (JWT auth), not through sidecar injection.
+injector:
+  enabled: false

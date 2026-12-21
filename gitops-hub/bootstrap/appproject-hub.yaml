@@ -1,0 +1,34 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: hub
+  namespace: argocd
+spec:
+  description: DevOps hub tools (OpenBao, SonarQube, Flagsmith, monitoring, GitLab Runner), from this repository and their upstream charts only
+  sourceRepos:
+    - https://gitlab.example.com/platform/gitops/gitops-hub.git
+    - https://charts.gitlab.io
+    - https://openbao.github.io/openbao-helm
+    - https://SonarSource.github.io/helm-chart-sonarqube
+    - https://flagsmith.github.io/flagsmith-charts/
+    - https://grafana.github.io/helm-charts
+    - https://grafana-community.github.io/helm-charts
+  destinations:
+    - namespace: argocd
+      server: https://kubernetes.default.svc
+    - namespace: openbao
+      server: https://kubernetes.default.svc
+    - namespace: sonarqube
+      server: https://kubernetes.default.svc
+    - namespace: flagsmith
+      server: https://kubernetes.default.svc
+    - namespace: monitoring
+      server: https://kubernetes.default.svc
+    - namespace: gitlab-runners
+      server: https://kubernetes.default.svc
+  # ClusterRoleBinding allowed, but only what Kubernetes RBAC actually lets hub-deployer create: bind scoped to
+  # system:auth-delegator only (see bootstrap-hub/templates/hub-deployer-rbac.yaml.j2). This list opens the door,
+  # RBAC decides who really gets through.
+  clusterResourceWhitelist:
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding

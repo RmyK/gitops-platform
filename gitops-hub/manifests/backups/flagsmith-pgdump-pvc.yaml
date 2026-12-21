@@ -1,0 +1,15 @@
+# 14 dumps + 1 being written: a few MB each. To watch if the applications identify their users (identities in the database).
+# reclaimPolicy: Delete on this class: switch the PV to Retain after the first sync (scripts/retain-nfs-pvs.sh)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: flagsmith-pgdump
+  namespace: flagsmith
+spec:
+  accessModes:
+    # Like openbao-snapshots: a restore pod can mount the volume on any node
+    - ReadWriteMany
+  storageClassName: nfs-backup
+  resources:
+    requests:
+      storage: 2Gi

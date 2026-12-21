@@ -1,0 +1,77 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: sonarqube-postgresql
+  namespace: sonarqube
+spec:
+  clusterIP: None
+  selector:
+    app: sonarqube-postgresql
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sonarqube-postgresql
+  namespace: sonarqube
+spec:
+  serviceName: sonarqube-postgresql
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sonarqube-postgresql
+  template:
+    metadata:
+      labels:
+        app: sonarqube-postgresql
+    spec:
+      # Same NFS adaptations as flagsmith-postgresql (see docs/flagsmith.md): straight as postgres (999),
+      # the entrypoint attempts no chown, and initdb creates PGDATA with the right owner.
+      securityContext:
+        runAsUser: 999
+        runAsGroup: 999
+      containers:
+        - name: postgresql
+          image: postgres:16
+          ports:
+            - containerPort: 5432
+          env:
+            # Subdirectory created by initdb, rather than a subPath created by the kubelet as root
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            - name: POSTGRES_DB
+              value: "sonarqube"
+            - name: POSTGRES_USER
+              value: "sonarqube"
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sonarqube-postgresql-password
+                  key: password
+          # Measured: ~210 Mi. Generous limit for the peaks during analyses and vacuum.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: pgdata
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    # "pgdata" rather than "data": the claim name changed during the migration to NFS, so the new PVC
+    # (pgdata-sonarqube-postgresql-0) did not take over the old block-storage one, kept for rollback
+    # during the migration. See docs/sonarqube.md.
+    - metadata:
+        name: pgdata
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        # reclaimPolicy: Delete on this class: switch the PV to Retain after the first sync (scripts/retain-nfs-pvs.sh)
+        storageClassName: nfs-backup
+        resources:
+          requests:
+            # Database ~0.9 GB. To grow: patch the PVC directly (immutable template), see docs/sonarqube.md
+            storage: 10Gi

@@ -1,0 +1,40 @@
+# Telemetry entry point (telemetry.devops.example.com): middlewares owned by the monitoring namespace.
+# Do not reuse routes/ip-allowlist: it belongs to the cluster administrators and can change without us.
+# Details: docs/monitoring.md, "Telemetry entry point".
+---
+# Only the addresses of the collected clusters get through.
+# The workload clusters sit on the same private network as the hub: their traffic hairpins through a network appliance
+#   that rewrites the source to its own internal address (found in Traefik's access logs). The separation between
+#   clusters therefore relies on authentication (telemetry-auth); this filter keeps the internet out.
+# 203.0.113.10: internet egress of the workload clusters, kept in case the routing changes.
+# A refused address answers 403: find it in Traefik's access logs (first column).
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: telemetry-ip-allowlist
+  namespace: monitoring
+  annotations:
+    kubernetes.io/ingress.class: traefik
+spec:
+  ipAllowList:
+    sourceRange:
+      - 192.0.2.142/32
+      - 203.0.113.10/32
+---
+# basicAuth: Secret telemetry-auth (key users, htpasswd format), created by bootstrap-hub (config-playbook, tag monitoring).
+# headerField: the authenticated username replaces the X-Scope-OrgID header, so it becomes the tenant (qual -> tenant qual).
+#   A client cannot choose its tenant: whatever value it sends is overwritten.
+# removeHeader: the Authorization header is not forwarded to the gateways.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: telemetry-auth
+  namespace: monitoring
+  annotations:
+    kubernetes.io/ingress.class: traefik
+spec:
+  basicAuth:
+    secret: telemetry-auth
+    headerField: X-Scope-OrgID
+    removeHeader: true
+    realm: telemetry

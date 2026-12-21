@@ -1,0 +1,95 @@
+---
+# Bootstrap of a workload cluster (qual or prod, chosen by the inventory), entirely namespaced: the cluster does not
+# let our identity create namespaces or cluster-scoped resources. The logic lives in the platform.cluster collection,
+# pinned in requirements.yml.
+#   Tag rbac:       ArgoCD ServiceAccount in cluster_sa_namespace, Role + RoleBinding in each namespace of cluster_namespaces.
+#   Tag registry:   GitLab registry pull Secret in each namespace of secrets/registry_pull_secrets.yaml.
+#   Tag monitoring: Secret telemetry-auth in monitoring (credentials of the Alloy agents towards the hub).
+# Always dry-run first: ansible-playbook -i inventories/qual/hosts.yaml playbook.yaml --check --diff
+
+- name: Bootstrap ArgoCD RBAC, registry and telemetry secrets on a workload cluster
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  pre_tasks:
+    - name: Check that the installed collection matches requirements.yml
+      # Without this check, forgetting to reinstall after a version change would silently run the old version.
+      vars:
+        collection_expected: >-
+          {{ (lookup('ansible.builtin.file', playbook_dir ~ '/requirements.yml') | from_yaml).collections
+             | selectattr('name', 'search', 'ansible-cluster') | map(attribute='version') | first }}
+        collection_manifest: "{{ playbook_dir }}/collections/ansible_collections/platform/cluster/MANIFEST.json"
+        collection_installed: >-
+          {{ (lookup('ansible.builtin.file', collection_manifest, errors='ignore') | default('{}', true)
+             | from_json).collection_info.version | default('missing from collections/') }}
+      ansible.builtin.assert:
+        that: collection_installed == collection_expected
+        fail_msg: >-
+          Collection platform.cluster: version {{ collection_installed }}, requirements.yml asks for
+          {{ collection_expected }}. Run from the repository root:
+          ansible-galaxy collection install -r requirements.yml -p collections --force
+        quiet: true
+      tags: [always]
+
+    - name: Show the target cluster
+      # The inventory picks the cluster: make it obvious before anything is written.
+      ansible.builtin.debug:
+        msg: "Target: cluster {{ cluster_name }}, kubectl context {{ cluster_context }}"
+      tags: [always]
+
+  roles:
+    - role: platform.cluster.argocd_rbac
+      tags: [rbac]
+      vars:
+        argocd_rbac_context: "{{ cluster_context }}"
+        argocd_rbac_sa_namespace: "{{ cluster_sa_namespace }}"
+        argocd_rbac_namespaces: "{{ cluster_namespaces }}"
+
+    - role: platform.cluster.registry_pull_secrets
+      tags: [registry]
+      vars:
+        registry_pull_secrets_context: "{{ cluster_context }}"
+        registry_pull_secrets_file: "{{ inventory_dir }}/secrets/registry_pull_secrets.yaml"
+        registry_pull_secrets_allowed_namespaces: "{{ cluster_namespaces }}"
+
+  # Tag monitoring: Secret telemetry-auth (namespace monitoring), credentials of the cluster's Alloy agents
+  # towards the hub's telemetry entry point. The file is only read for this tag: rbac and registry work without it.
+  tasks:
+    - name: Monitoring - check the telemetry password file
+      vars:
+        monitoring_secret_file: "{{ inventory_dir }}/secrets/monitoring.yaml"
+        monitoring_secret: >-
+          {{ lookup('ansible.builtin.file', monitoring_secret_file, errors='ignore') | default('', true) | from_yaml | default({}, true) }}
+      ansible.builtin.assert:
+        that:
+          - monitoring_secret.telemetry_password is defined
+          - monitoring_secret.telemetry_password | string | length > 0
+          - monitoring_secret.telemetry_password != 'CHANGEME'
+        fail_msg: >-
+          {{ monitoring_secret_file }} is missing, or telemetry_password is empty or CHANGEME.
+          Copy secrets/monitoring.yaml.example and fill it in (README, monitoring section).
+        quiet: true
+      # No no_log here: it would hide fail_msg. The assert only prints the conditions, never the value.
+      tags: [monitoring]
+
+    - name: Monitoring - create the Secret telemetry-auth
+      vars:
+        monitoring_secret: >-
+          {{ lookup('ansible.builtin.file', inventory_dir ~ '/secrets/monitoring.yaml') | from_yaml }}
+      kubernetes.core.k8s:
+        context: "{{ cluster_context }}"
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: telemetry-auth
+            namespace: monitoring
+          type: kubernetes.io/basic-auth
+          stringData:
+            # The username becomes the tenant on the hub side (X-Scope-OrgID).
+            username: "{{ cluster_name }}"
+            password: "{{ monitoring_secret.telemetry_password }}"
+      no_log: true
+      tags: [monitoring]

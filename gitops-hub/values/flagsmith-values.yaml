@@ -1,0 +1,73 @@
+# Flagsmith: feature flags of the application (one project, environments dev / rec / prod created in the UI).
+# Keys checked against chart 0.85.0 (values.yaml + templates). Check again on every version bump:
+#   helm show values flagsmith/flagsmith --version <chartVersion>
+
+api:
+  replicacount: 1
+  # Django SECRET_KEY, never in clear text: Secret created by Ansible (bootstrap-hub, --tags flagsmith)
+  secretKeyFromExistingSecret:
+    enabled: true
+    name: flagsmith-api-secret-key
+    key: secret-key
+  # No DJANGO_ALLOWED_HOSTS here: the chart already hardcodes it ('*'), a duplicate would create 2 variables with the same name in the pod
+  extraEnv:
+    FLAGSMITH_DOMAIN: "flagsmith.devops.example.com"
+    # No open sign-up, but sign-up is possible with a valid invitation (link or email).
+    # Do not use PREVENT_SIGNUP: it also blocks invited sign-ups (401 "Authentication credentials were not provided").
+    ALLOW_REGISTRATION_WITHOUT_INVITE: "false"
+    # First admin account created through /api/v1/users/config/init/: URL closed since (see docs/flagsmith.md)
+    ALLOW_ADMIN_INITIATION_VIA_URL: "false"
+    ENABLE_TELEMETRY: "false"
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      memory: 1Gi
+
+frontend:
+  enabled: true
+  replicacount: 1
+  extraEnv:
+    # The browser calls the API on the same host, routed to the API Service by the IngressRoute (/api/)
+    FLAGSMITH_API_URL: "https://flagsmith.devops.example.com/api/v1/"
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
+
+# Database: dedicated StatefulSet (manifests/databases/flagsmith-postgresql.yaml), like SonarQube, not the subchart.
+# devPostgresql is the actual name (alias) of the Bitnami subchart, enabled by default. postgresql.enabled would work too
+# (condition "postgresql.enabled,devPostgresql.enabled" in Chart.yaml), but only because Helm reads the first key defined.
+devPostgresql:
+  enabled: false
+
+databaseExternal:
+  enabled: true
+  # Full URL (postgres://flagsmith:<password>@flagsmith-postgresql:5432/flagsmith), Secret created by Ansible
+  urlFromExistingSecret:
+    enabled: true
+    name: flagsmith-database-url
+    key: url
+
+# Small volume: asynchronous tasks run inside the API, no separate process
+taskProcessor:
+  enabled: false
+
+# SSE (real time) not enabled (sse.enabled: false, the chart's default). But the chart creates its HPA by default
+# (hpa.sse.enabled: true), even without the Deployment it targets: HPA permanently failing, Application Degraded.
+# Set back to true if SSE is ever enabled (see docs/flagsmith.md).
+hpa:
+  sse:
+    enabled: false
+
+# Flag usage analytics: nothing to declare, without influxdbExternal (disabled by default) the chart sets DISABLE_ANALYTICS_FEATURES
+
+# Exposed through a Traefik IngressRoute (manifests/routing/), not a standard Ingress
+ingress:
+  frontend:
+    enabled: false
+  api:
+    enabled: false

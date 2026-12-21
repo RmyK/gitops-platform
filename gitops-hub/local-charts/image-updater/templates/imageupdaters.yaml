@@ -1,0 +1,29 @@
+{{- /* One ImageUpdater per service of values.yaml: watches its image, and writes the new tag into its values-dev.yaml in gitops-apps. */ -}}
+{{- range .Values.services }}
+---
+apiVersion: argocd-image-updater.argoproj.io/v1alpha1
+kind: ImageUpdater
+metadata:
+  name: {{ .app }}
+  namespace: argocd
+spec:
+  applicationRefs:
+    - namePattern: {{ .app | quote }}
+      images:
+        - alias: "app"
+          imageName: {{ .image | quote }}
+          commonUpdateSettings:
+            updateStrategy: {{ $.Values.defaults.updateStrategy | quote }}
+            allowTags: {{ $.Values.defaults.allowTags | quote }}
+            pullSecret: {{ $.Values.defaults.pullSecret | quote }}
+          manifestTargets:
+            helm:
+              name: "image.repository"
+              tag: "image.tag"
+      writeBackConfig:
+        method: {{ $.Values.defaults.writeBackMethod | quote }}
+        gitConfig:
+          repository: {{ $.Values.defaults.gitopsRepo }}
+          branch: {{ $.Values.defaults.gitopsBranch }}
+          writeBackTarget: {{ printf "helmvalues:/%s" .values | quote }}
+{{- end }}

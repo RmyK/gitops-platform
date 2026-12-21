@@ -1,0 +1,126 @@
+# The monitoring stack itself: S3 storage, refused data, limits, components.
+# s3_bucket_* metrics: CronJob bucket-usage (manifests/monitoring/), one measurement per hour, hence the last_over_time.
+groups:
+  - name: stack
+    interval: 5m
+    rules:
+      - alert: BucketAlmostFull
+        expr: |
+          max by (bucket) (last_over_time(s3_bucket_used_bytes{job="bucket-usage"}[3h]))
+            / max by (bucket) (last_over_time(s3_bucket_quota_bytes{job="bucket-usage"}[3h]))
+            > 0.80
+        for: 1h
+        labels:
+          severity: warning
+          domain: stack
+        annotations:
+          summary: "Bucket {{ $labels.bucket }} {{ $value | humanizePercentage }} full"
+          description: "Above the quota, writes to the bucket are refused. Reduce the retention of the tool concerned or get a quota increase (then update QUOTAS in the bucket-usage CronJob)."
+
+      - alert: BucketFull
+        expr: |
+          max by (bucket) (last_over_time(s3_bucket_used_bytes{job="bucket-usage"}[3h]))
+            / max by (bucket) (last_over_time(s3_bucket_quota_bytes{job="bucket-usage"}[3h]))
+            > 0.95
+        for: 15m
+        labels:
+          severity: critical
+          domain: stack
+        annotations:
+          summary: "Bucket {{ $labels.bucket }} {{ $value | humanizePercentage }} full: writes soon refused"
+          description: "Act now: reduce the retention or get more quota. Data refused by S3 stays on the pods' emptyDir disks and is lost when they restart."
+
+      - alert: BucketUsageMeasureMissing
+        expr: |
+          absent(last_over_time(s3_bucket_used_bytes{job="bucket-usage"}[3h]))
+        for: 30m
+        labels:
+          severity: warning
+          domain: stack
+        annotations:
+          summary: "No bucket usage measurement for 3 h"
+          description: "The bucket-usage CronJob (namespace monitoring) no longer runs or can no longer push: kubectl get jobs -n monitoring"
+
+      - alert: BucketUsageMeasureFailing
+        expr: |
+          min by (bucket) (last_over_time(s3_bucket_measure_ok{job="bucket-usage"}[3h])) == 0
+        labels:
+          severity: warning
+          domain: stack
+        annotations:
+          summary: "Measurement of bucket {{ $labels.bucket }} failing"
+          description: "rclone can no longer read this bucket: credentials changed (Secret mimir-s3, loki-s3 or tempo-s3) or S3 unreachable. Details: logs of the measure container of the last bucket-usage job."
+
+      - alert: MetricsRefused
+        expr: |
+          sum by (user, reason) (rate(cortex_discarded_samples_total[10m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+          domain: stack
+        annotations:
+          summary: "Mimir refuses metrics from tenant {{ $labels.user }} ({{ $labels.reason }})"
+          description: "Data lost. Most likely reason: a tenant limit (series count, rate). See the \"Stack health\" dashboard."
+
+      - alert: LogsRefused
+        expr: |
+          sum by (tenant, reason) (rate(loki_discarded_samples_total[10m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+          domain: stack
+        annotations:
+          summary: "Loki refuses logs from tenant {{ $labels.tenant }} ({{ $labels.reason }})"
+          description: "Data lost. Common reasons: rate_limited (rate), line_too_long, too_far_behind (lines too old)."
+
+      - alert: TracesRefused
+        expr: |
+          sum by (tenant, reason) (rate(tempo_discarded_spans_total[10m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+          domain: stack
+        annotations:
+          summary: "Tempo refuses traces from tenant {{ $labels.tenant }} ({{ $labels.reason }})"
+          description: "Data lost, most often a rate limit or a trace size limit."
+
+      # In-memory series divided by 3 (replication factor): the value Mimir compares with its limit.
+      # Pod restarts create new series, still counted for 2 to 3 h: peaks after a deployment are normal.
+      - alert: SeriesNearLimit
+        expr: |
+          (
+            sum by (user) (cortex_ingester_memory_series_created_total - cortex_ingester_memory_series_removed_total) / 3
+          )
+          / on () group_left () max(cortex_limits_defaults{limit_name="max_global_series_per_user"})
+          > 0.85
+        for: 30m
+        labels:
+          severity: warning
+          domain: stack
+        annotations:
+          summary: "Tenant {{ $labels.user }} at {{ $value | humanizePercentage }} of its series limit"
+          description: "Above it, Mimir refuses new series (alert MetricsRefused). Raise max_global_series_per_user (values/mimir-values.yaml) or reduce what is collected. Compared limit: the default value, a per-tenant override is not taken into account."
+
+      - alert: StackComponentDown
+        expr: |
+          up{job=~"monitoring/.+"} == 0
+        for: 10m
+        labels:
+          severity: critical
+          domain: stack
+        annotations:
+          summary: "{{ $labels.pod }} ({{ $labels.job }}) not responding"
+          description: "The stack component has not responded for 10 minutes: kubectl get pods -n monitoring"
+
+      # A pod that does not start has no "up" target: it shows as a gap between desired and available replicas.
+      - alert: StackComponentIncomplete
+        expr: |
+          (kube_deployment_spec_replicas{job="kube-state-metrics", namespace="monitoring"} - kube_deployment_status_replicas_available{job="kube-state-metrics", namespace="monitoring"}) > 0
+          or (kube_statefulset_replicas{job="kube-state-metrics", namespace="monitoring"} - kube_statefulset_status_replicas_ready{job="kube-state-metrics", namespace="monitoring"}) > 0
+        for: 15m
+        labels:
+          severity: critical
+          domain: stack
+        annotations:
+          summary: "Monitoring stack: {{ $labels.deployment }}{{ $labels.statefulset }} incomplete"
+          description: "{{ $value }} replica(s) missing for 15 minutes: kubectl get pods -n monitoring"

@@ -1,0 +1,81 @@
+---
+# Denies any ingress traffic not explicitly allowed, whole sonarqube namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: sonarqube
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+# SonarQube: human UI access through Traefik, and the CI/CD runners (analysis reports).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-sonarqube-clients
+  namespace: sonarqube
+spec:
+  podSelector:
+    matchLabels:
+      app: sonarqube
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gitlab-runners
+      ports:
+        - port: 9000
+          protocol: TCP
+---
+# ACME solver (cert-manager): ephemeral pod, targeted by the label cert-manager sets on it, from Traefik only.
+# Neither app: sonarqube nor podSelector: {}: the solver pod does not carry that label, and the namespace also holds Postgres.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-sonarqube-acme-solver
+  namespace: sonarqube
+spec:
+  podSelector:
+    matchLabels:
+      acme.cert-manager.io/http01-solver: "true"
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+      ports:
+        - port: 8089
+          protocol: TCP
+---
+# Postgres: only SonarQube and the backup job (manifests/backups/), never outside the namespace nor another pod.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-sonarqube-postgresql
+  namespace: sonarqube
+spec:
+  podSelector:
+    matchLabels:
+      app: sonarqube-postgresql
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: sonarqube
+        - podSelector:
+            matchLabels:
+              app: sonarqube-pgdump
+      ports:
+        - port: 5432
+          protocol: TCP

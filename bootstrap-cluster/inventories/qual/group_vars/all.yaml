@@ -1,0 +1,19 @@
+---
+# Name of the cluster: used as the telemetry tenant on the hub side (data lands in tenant "qual").
+cluster_name: qual
+
+# Kubectl context pointing to the cluster. kubectl config get-contexts to find it.
+cluster_context: "qual"
+
+# Namespaces where ArgoCD deploys. Created beforehand by the cluster administrators: this playbook is not allowed to.
+# Must stay aligned with qual_namespaces in bootstrap-hub (group_vars/all.yml), otherwise ArgoCD does not see them.
+cluster_namespaces:
+  - dev-shop
+  - rec-shop-blue
+  - rec-shop-green
+  # Telemetry agents (Alloy), deployed from the hub, sending to the hub's monitoring stack.
+  - monitoring
+
+# Namespace dedicated to CI/CD identities: the ServiceAccount token lives here.
+# Keeping it out of the application namespaces means that read access to dev-shop does not give access to rec.
+cluster_sa_namespace: rbac-automation

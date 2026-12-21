@@ -1,0 +1,19 @@
+# Values specific to the qual cluster, shared by alloy-logs, alloy-metrics and alloy-otlp (ApplicationSet monitoring-agents).
+# Full list here: Helm replaces a list instead of merging it, so the shared files do not define extraEnv.
+alloy:
+  extraEnv:
+    # cluster label added to every metric and every log line.
+    - name: CLUSTER_NAME
+      value: qual
+    # Credentials of the hub's telemetry entry point. Secret created by bootstrap-cluster (playbook.yaml, tag monitoring).
+    # The username is also the tenant: Traefik copies it into X-Scope-OrgID.
+    - name: TELEMETRY_USER
+      valueFrom:
+        secretKeyRef:
+          name: telemetry-auth
+          key: username
+    - name: TELEMETRY_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: telemetry-auth
+          key: password

@@ -1,0 +1,899 @@
+{
+  "uid": "stack-health",
+  "title": "Stack health",
+  "description": "Monitoring stack of the hub: S3 storage, data received and refused, limits, components. Related alerts: monitoring-content/rules/mimir/hub/stack.yaml.",
+  "tags": [
+    "monitoring"
+  ],
+  "timezone": "browser",
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "5m",
+  "schemaVersion": 39,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "S3 storage (measured every hour)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "bargauge",
+      "title": "Bucket usage",
+      "description": "Share of the quota used. Alert at 80 % (BucketAlmostFull) and 95 % (BucketFull). Measured by the bucket-usage CronJob.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir-hub"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-hub"
+          },
+          "expr": "max by (bucket) (last_over_time(s3_bucket_used_bytes{job=\"bucket-usage\"}[3h])) / max by (bucket) (last_over_time(s3_bucket_quota_bytes{job=\"bucket-usage\"}[3h]))",
+          "legendFormat": "{{bucket}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.8
+              },
+              {
+                "color": "red",
+                "value": 0.95
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Bucket size",
+      "description": "Size used by each bucket. Compare the slope with the quota to anticipate.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir-hub"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-hub"
+          },
+          "range": true,
+          "expr": "max by (bucket) (last_over_time(s3_bucket_used_bytes{job=\"bucket-usage\"}[3h]))",
+          "legendFormat": "{{bucket}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decbytes",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "row",
+      "title": "Data received",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 9
+      },
+      "panels": []
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Metrics received by Mimir",
+      "description": "Samples per second, per tenant.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 10
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir-hub"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-hub"
+          },
+          "range": true,
+          "expr": "sum by (user) (rate(cortex_distributor_received_samples_total[$__rate_interval]))",
+          "legendFormat": "{{user}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Logs received by Loki",
+      "description": "Lines per second, per tenant.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 10
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir-hub"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-hub"
+          },
+          "range": true,
+          "expr": "sum by (tenant) (rate(loki_distributor_lines_received_total[$__rate_interval]))",
+          "legendFormat": "{{tenant}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Traces received by Tempo",
+      "description": "Spans per second, per tenant. Empty as long as no application sends traces.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 10
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir-hub"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-hub"
+          },
+          "range": true,
+          "expr": "sum by (tenant) (rate(tempo_distributor_spans_received_total[$__rate_interval]))",
+          "legendFormat": "{{tenant}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Data refused",
+      "description": "Data lost, per second: must stay at zero. Details (tenant, reason) in the alerts MetricsRefused, LogsRefused, TracesRefused.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 18
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir-hub"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-hub"
+          },
+          "range": true,
+          "expr": "sum(rate(cortex_discarded_samples_total[$__rate_interval])) or vector(0)",
+          "legendFormat": "Metrics (Mimir)"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-hub"
+          },
+          "range": true,
+          "expr": "sum(rate(loki_discarded_samples_total[$__rate_interval])) or vector(0)",
+          "legendFormat": "Logs (Loki)"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-hub"
+          },
+          "range": true,
+          "expr": "sum(rate(tempo_discarded_spans_total[$__rate_interval])) or vector(0)",
+          "legendFormat": "Traces (Tempo)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Active series per tenant",
+      "description": "In-memory series (divided by the replication factor), compared with Mimir's limit. Peaks after a deployment are normal (2 to 3 h). Alert above 85 % (SeriesNearLimit).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 18
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir-hub"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-hub"
+          },
+          "range": true,
+          "expr": "sum by (user) (cortex_ingester_memory_series_created_total - cortex_ingester_memory_series_removed_total) / 3",
+          "legendFormat": "{{user}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-hub"
+          },
+          "range": true,
+          "expr": "max(cortex_limits_defaults{limit_name=\"max_global_series_per_user\"})",
+          "legendFormat": "limit"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "limit"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "type": "row",
+      "title": "Components (namespace monitoring)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 26
+      },
+      "panels": []
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "Component status",
+      "description": "Desired and available replicas. Red: some are missing (alert StackComponentIncomplete).",
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 0,
+        "y": 27
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir-hub"
+      },
+      "targets": [
+        {
+          "refId": "desired",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-hub"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "expr": "sum by (component) (label_replace(kube_deployment_spec_replicas{job=\"kube-state-metrics\", namespace=\"monitoring\"}, \"component\", \"$1\", \"deployment\", \"(.*)\") or label_replace(kube_statefulset_replicas{job=\"kube-state-metrics\", namespace=\"monitoring\"}, \"component\", \"$1\", \"statefulset\", \"(.*)\") or label_replace(kube_daemonset_status_desired_number_scheduled{job=\"kube-state-metrics\", namespace=\"monitoring\"}, \"component\", \"$1\", \"daemonset\", \"(.*)\"))"
+        },
+        {
+          "refId": "missing",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-hub"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "expr": "sum by (component) (label_replace(kube_deployment_spec_replicas{job=\"kube-state-metrics\", namespace=\"monitoring\"} - kube_deployment_status_replicas_available{job=\"kube-state-metrics\", namespace=\"monitoring\"}, \"component\", \"$1\", \"deployment\", \"(.*)\") or label_replace(kube_statefulset_replicas{job=\"kube-state-metrics\", namespace=\"monitoring\"} - kube_statefulset_status_replicas_ready{job=\"kube-state-metrics\", namespace=\"monitoring\"}, \"component\", \"$1\", \"statefulset\", \"(.*)\") or label_replace(kube_daemonset_status_desired_number_scheduled{job=\"kube-state-metrics\", namespace=\"monitoring\"} - kube_daemonset_status_number_available{job=\"kube-state-metrics\", namespace=\"monitoring\"}, \"component\", \"$1\", \"daemonset\", \"(.*)\"))"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "component": 0,
+              "Value #desired": 1,
+              "Value #missing": 2
+            },
+            "renameByName": {
+              "component": "Composant",
+              "Value #desired": "Desired replicas",
+              "Value #missing": "Missing"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Missing"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Missing",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Memory per tool",
+      "description": "Total memory of each tool, all its pods added up. The per-component breakdown is in the table below.",
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 8,
+        "y": 27
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir-hub"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-hub"
+          },
+          "range": true,
+          "expr": "sum by (tool) (label_replace(container_memory_working_set_bytes{job=\"cadvisor\", namespace=\"monitoring\", container!=\"\"}, \"tool\", \"$1\", \"pod\", \"(mimir|loki|tempo|grafana|alloy)-.*\"))",
+          "legendFormat": "{{tool}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "CPU per tool",
+      "description": "Cores used by each tool, all its pods added up.",
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 16,
+        "y": 27
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir-hub"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-hub"
+          },
+          "range": true,
+          "expr": "sum by (tool) (label_replace(rate(container_cpu_usage_seconds_total{job=\"cadvisor\", namespace=\"monitoring\", container!=\"\"}[$__rate_interval]), \"tool\", \"$1\", \"pod\", \"(mimir|loki|tempo|grafana|alloy)-.*\"))",
+          "legendFormat": "{{tool}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 14,
+      "type": "table",
+      "title": "Usage per component",
+      "description": "One row per component (tool/container). Values of the hungriest pod among its replicas: those are the ones to size requests and limits with. Peaks: maximum over 24 h.",
+      "gridPos": {
+        "h": 11,
+        "w": 24,
+        "x": 0,
+        "y": 36
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir-hub"
+      },
+      "targets": [
+        {
+          "refId": "mem",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-hub"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "expr": "max by (component) (sum by (pod, component) (label_join(label_replace(container_memory_working_set_bytes{job=\"cadvisor\", namespace=\"monitoring\", container!=\"\"}, \"tool\", \"$1\", \"pod\", \"(mimir|loki|tempo|grafana|alloy)-.*\"), \"component\", \"/\", \"tool\", \"container\")))"
+        },
+        {
+          "refId": "memmax",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-hub"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "expr": "max_over_time((max by (component) (sum by (pod, component) (label_join(label_replace(container_memory_working_set_bytes{job=\"cadvisor\", namespace=\"monitoring\", container!=\"\"}, \"tool\", \"$1\", \"pod\", \"(mimir|loki|tempo|grafana|alloy)-.*\"), \"component\", \"/\", \"tool\", \"container\"))))[24h:5m])"
+        },
+        {
+          "refId": "cpu",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-hub"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "expr": "max by (component) (sum by (pod, component) (label_join(label_replace(rate(container_cpu_usage_seconds_total{job=\"cadvisor\", namespace=\"monitoring\", container!=\"\"}[5m]), \"tool\", \"$1\", \"pod\", \"(mimir|loki|tempo|grafana|alloy)-.*\"), \"component\", \"/\", \"tool\", \"container\")))"
+        },
+        {
+          "refId": "cpumax",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-hub"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "expr": "max_over_time((max by (component) (sum by (pod, component) (label_join(label_replace(rate(container_cpu_usage_seconds_total{job=\"cadvisor\", namespace=\"monitoring\", container!=\"\"}[5m]), \"tool\", \"$1\", \"pod\", \"(mimir|loki|tempo|grafana|alloy)-.*\"), \"component\", \"/\", \"tool\", \"container\"))))[24h:5m])"
+        },
+        {
+          "refId": "pods",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-hub"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "expr": "count by (component) (sum by (pod, component) (label_join(label_replace(container_memory_working_set_bytes{job=\"cadvisor\", namespace=\"monitoring\", container!=\"\"}, \"tool\", \"$1\", \"pod\", \"(mimir|loki|tempo|grafana|alloy)-.*\"), \"component\", \"/\", \"tool\", \"container\")))"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "component": 0,
+              "Value #pods": 1,
+              "Value #mem": 2,
+              "Value #memmax": 3,
+              "Value #cpu": 4,
+              "Value #cpumax": 5
+            },
+            "renameByName": {
+              "component": "Composant",
+              "Value #pods": "Pods",
+              "Value #mem": "Memory per pod",
+              "Value #memmax": "Memory, 24 h peak",
+              "Value #cpu": "CPU per pod (cores)",
+              "Value #cpumax": "CPU, 24 h peak"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Memory, 24 h peak",
+                "desc": true
+              }
+            ]
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "Memory.*"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "CPU.*"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "decimals",
+                "value": 3
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Memory, 24 h peak"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "basic",
+                  "valueDisplayMode": "text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    }
+  ]
+}

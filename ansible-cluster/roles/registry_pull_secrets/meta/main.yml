@@ -1,0 +1,6 @@
+---
+galaxy_info:
+  author: Platform team
+  description: Registry pull Secret in each namespace, from a local, uncommitted file.
+  min_ansible_version: "2.15"
+dependencies: []

@@ -1,0 +1,90 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: sonarqube-pgdump
+  namespace: sonarqube
+spec:
+  # After the OpenBao snapshot (2:00), not to hit the NFS with everything at once
+  schedule: "20 2 * * *"
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 3
+  successfulJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 3600
+      template:
+        metadata:
+          labels:
+            # Allowed by allow-sonarqube-postgresql (manifests/network-policies/)
+            app: sonarqube-pgdump
+        spec:
+          # Never rather than OnFailure: each attempt gets its own pod, kept with its logs
+          restartPolicy: Never
+          # Pod Security "restricted" level. The image's postgres UID: on NFSv4 a numeric UID maps correctly, root does not (see docs/flagsmith.md)
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: pgdump
+              # Same major version as the server (manifests/databases/): pg_dump refuses a server newer than itself
+              image: postgres:16
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              command:
+                - bash
+                - -c
+                # Dump written as .tmp, checked (pg_restore --list reads the archive back), then renamed: rotation only counts complete dumps.
+                # Rotation by count (last KEEP), never by age: a series of failures never makes the last good ones disappear.
+                - |
+                  set -euo pipefail
+                  cd /backups
+                  rm -f "$PGDATABASE"-*.dump.tmp
+                  f="$PGDATABASE-$(date +%Y%m%d-%H%M%S).dump"
+                  pg_dump --format=custom --file="$f.tmp"
+                  pg_restore --list "$f.tmp" > /dev/null
+                  mv "$f.tmp" "$f"
+                  echo "OK: $f ($(du -h "$f" | cut -f1))"
+                  ls -1 "$PGDATABASE"-*.dump | sort -r | tail -n +$((KEEP + 1)) | while read -r old; do
+                    rm -f "$old" && echo "deleted: $old"
+                  done
+              env:
+                - name: KEEP
+                  value: "3"
+                # Variables read directly by pg_dump
+                - name: PGHOST
+                  value: sonarqube-postgresql
+                - name: PGDATABASE
+                  value: sonarqube
+                - name: PGUSER
+                  value: sonarqube
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: sonarqube-postgresql-password
+                      key: password
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  memory: 512Mi
+              volumeMounts:
+                - name: backups
+                  mountPath: /backups
+                # The only writable location besides /backups (readOnlyRootFilesystem): temporary files of bash/sort
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: sonarqube-pgdump
+            - name: tmp
+              emptyDir:
+                sizeLimit: 64Mi

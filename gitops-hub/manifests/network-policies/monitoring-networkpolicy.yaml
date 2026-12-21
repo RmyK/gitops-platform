@@ -1,0 +1,323 @@
+---
+# Denies any ingress into monitoring (LGTM stack) not explicitly allowed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: monitoring
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+# The stack's components talk to each other (Mimir: HTTP 8080, gRPC 9095, memberlist 7946, alertmanager cluster 9094; then Grafana, Loki, Tempo). No port filtering inside the namespace, otherwise this rule would need rework at every step for no real gain.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-monitoring-internal-ingress
+  namespace: monitoring
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+---
+# Grafana: human UI through the Traefik IngressRoute. The pod's port (3000), not the Service's (80).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-grafana-clients
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: grafana
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+      ports:
+        - port: 3000
+          protocol: TCP
+---
+# Telemetry entry point (IngressRoute telemetry): Traefik to the write endpoints. The pods' ports, not the Services' (80).
+# Mimir and Loki gateways: 8080. Tempo: 4318 (OTLP HTTP) only, not its read API (3200).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-telemetry-gateways
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: gateway
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [mimir, loki]
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+      ports:
+        - port: 8080
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-telemetry-tempo
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: tempo
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+      ports:
+        - port: 4318
+          protocol: TCP
+---
+# ACME solver (cert-manager) of the namespace's certificates (Grafana, telemetry): ephemeral pod, targeted by the label cert-manager sets on it, from Traefik only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-monitoring-acme-solver
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      acme.cert-manager.io/http01-solver: "true"
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+      ports:
+        - port: 8089
+          protocol: TCP
+---
+# Denies any egress not explicitly allowed: each component adds its own (S3, GitLab SSO, notifications...).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-egress
+  namespace: monitoring
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+---
+# DNS resolution through CoreDNS (Service coredns, kube-system). TCP on top of UDP: fallback when an answer exceeds the UDP size.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-monitoring-dns
+  namespace: monitoring
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: coredns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+---
+# Counterpart of allow-monitoring-internal-ingress, on the egress side.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-monitoring-internal-egress
+  namespace: monitoring
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector: {}
+---
+# Mimir to S3 (s3.example.com, resolving to 203.0.113.45). Limited to the Mimir pods: Loki and Tempo have their own rule.
+# If the endpoint's address changes, S3 stops answering without an explicit error (timeout): check the DNS resolution first.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-mimir-s3
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: mimir
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 203.0.113.45/32
+      ports:
+        - port: 443
+          protocol: TCP
+---
+# Loki to S3, same endpoint and same pitfall as Mimir. Limited to the Loki pods (single-binary): the nginx gateway also carries name: loki, but has no business with S3.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-loki-s3
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: loki
+      app.kubernetes.io/component: single-binary
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 203.0.113.45/32
+      ports:
+        - port: 443
+          protocol: TCP
+---
+# Tempo to S3, same endpoint and same pitfall as Mimir and Loki.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-tempo-s3
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: tempo
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 203.0.113.45/32
+      ports:
+        - port: 443
+          protocol: TCP
+---
+# CronJob bucket-usage (manifests/monitoring/) to S3: measures the size of the 6 buckets.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-bucket-usage-s3
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: bucket-usage
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 203.0.113.45/32
+      ports:
+        - port: 443
+          protocol: TCP
+---
+# Alloy (logs and metrics) to the Kubernetes API: lists pods, nodes and events.
+# No destination ("to"), on purpose: with Cilium, an ipBlock covers neither the API server nor the nodes, a port-only rule does. The API's actual port (6443), not the Service's (443).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-alloy-kube-api
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: alloy
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - port: 6443
+          protocol: TCP
+---
+# alloy-metrics to the nodes: kubelet (10250) and the cluster's node-exporter (9100). Same reason for the missing "to".
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-alloy-metrics-nodes
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: alloy-metrics
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - port: 10250
+          protocol: TCP
+        - port: 9100
+          protocol: TCP
+---
+# alloy-metrics to the cluster's kube-state-metrics (infra-monitoring), read-only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-alloy-metrics-kube-state-metrics
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: alloy-metrics
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: infra-monitoring
+      ports:
+        - port: 8080
+          protocol: TCP
+---
+# Grafana to GitLab (gitlab.example.com, resolving to 203.0.113.80): OAuth code exchange and profile/groups lookup, server side.
+# Same pitfall as S3: if the address changes, SSO fails on a timeout. Check the DNS resolution first.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-grafana-gitlab
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: grafana
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 203.0.113.80/32
+      ports:
+        - port: 443
+          protocol: TCP

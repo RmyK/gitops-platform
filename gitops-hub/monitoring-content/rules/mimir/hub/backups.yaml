@@ -1,0 +1,75 @@
+# Hub backups (manifests/backups/): daily CronJobs, all started around 2 am.
+# A new backup must be added to the expressions below (CronJob regex and the BackupMissing alert).
+groups:
+  - name: backups
+    interval: 5m
+    rules:
+      - alert: BackupOverdue
+        expr: |
+          time() - kube_cronjob_status_last_successful_time{job="kube-state-metrics", cronjob=~"openbao-snapshot|sonarqube-pgdump|flagsmith-pgdump"}
+            > 26 * 3600
+        for: 15m
+        labels:
+          severity: critical
+          domain: backups
+        annotations:
+          summary: "Backup {{ $labels.cronjob }}: no success for more than 26 h"
+          description: "Last success of {{ $labels.namespace }}/{{ $labels.cronjob }} was {{ $value | humanizeDuration }} ago. See docs/backups.md."
+
+      # A CronJob that never succeeded has no last success time: BackupOverdue cannot see it.
+      - alert: BackupNeverSucceeded
+        expr: |
+          kube_cronjob_info{job="kube-state-metrics", cronjob=~"openbao-snapshot|sonarqube-pgdump|flagsmith-pgdump"}
+            unless on (namespace, cronjob) kube_cronjob_status_last_successful_time
+        for: 26h
+        labels:
+          severity: critical
+          domain: backups
+        annotations:
+          summary: "Backup {{ $labels.cronjob }}: never succeeded"
+          description: "{{ $labels.namespace }}/{{ $labels.cronjob }} has existed for more than 26 h without a single success."
+
+      # Early signal, before BackupOverdue. Limited to jobs younger than 26 h: failed jobs kept in the
+      # history (failedJobsHistoryLimit) no longer fire the next day.
+      - alert: BackupJobFailed
+        expr: |
+          max by (namespace, owner_name) (
+            kube_job_owner{job="kube-state-metrics", owner_kind="CronJob", owner_name=~"openbao-snapshot|sonarqube-pgdump|flagsmith-pgdump"}
+              and on (namespace, job_name) (kube_job_status_failed > 0)
+              and on (namespace, job_name) (time() - kube_job_created < 26 * 3600)
+          )
+        labels:
+          severity: warning
+          domain: backups
+        annotations:
+          summary: "Backup {{ $labels.owner_name }}: a job failed"
+          description: "A job of {{ $labels.namespace }}/{{ $labels.owner_name }} started within the last 26 h failed: kubectl get jobs -n {{ $labels.namespace }}"
+
+      - alert: BackupSuspended
+        expr: |
+          kube_cronjob_spec_suspend{job="kube-state-metrics", cronjob=~"openbao-snapshot|sonarqube-pgdump|flagsmith-pgdump"} == 1
+        for: 1h
+        labels:
+          severity: warning
+          domain: backups
+        annotations:
+          summary: "Backup {{ $labels.cronjob }}: CronJob suspended"
+          description: "{{ $labels.namespace }}/{{ $labels.cronjob }} has been suspended (spec.suspend) for more than an hour."
+
+      # CronJob deleted or renamed: no series left, hence none of the previous alerts either.
+      # Only fires if kube-state-metrics answers, otherwise KubeStateMetricsDown (collection.yaml) speaks.
+      - alert: BackupMissing
+        expr: |
+          (
+            absent(kube_cronjob_info{namespace="openbao", cronjob="openbao-snapshot"})
+            or absent(kube_cronjob_info{namespace="sonarqube", cronjob="sonarqube-pgdump"})
+            or absent(kube_cronjob_info{namespace="flagsmith", cronjob="flagsmith-pgdump"})
+          )
+          and on () (count(up{job="kube-state-metrics"} == 1) > 0)
+        for: 30m
+        labels:
+          severity: critical
+          domain: backups
+        annotations:
+          summary: "Backup {{ $labels.namespace }}/{{ $labels.cronjob }}: CronJob not found"
+          description: "CronJob {{ $labels.namespace }}/{{ $labels.cronjob }} no longer exists. Deleted or renamed? Update this rule if the rename is intended."

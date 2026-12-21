@@ -1,0 +1,64 @@
+# Collection itself: without it, no other alert can be trusted.
+# kubelet, cadvisor: our Alloy agents; node-exporter, kube-state-metrics: exporters owned by the cluster administrators
+# (infra-monitoring), which they can change without notice.
+groups:
+  - name: collection
+    interval: 1m
+    rules:
+      - alert: MetricsSourceDown
+        expr: |
+          up{job=~"kubelet|cadvisor|node-exporter|kube-state-metrics"} == 0
+        for: 10m
+        labels:
+          severity: warning
+          domain: collection
+        annotations:
+          summary: "Source {{ $labels.job }} unreachable on {{ $labels.instance }}"
+          description: "Alloy has not been able to read {{ $labels.job }} ({{ $labels.instance }}) for 10 minutes."
+
+      # The cluster administrators changed or removed their node-exporter (incomplete DaemonSet, port change...).
+      - alert: NodeExporterMissing
+        expr: |
+          count(up{job="node-exporter"} == 1) < count(kube_node_info{job="kube-state-metrics"})
+          or (count(kube_node_info{job="kube-state-metrics"}) and on () absent(up{job="node-exporter"} == 1))
+        for: 15m
+        labels:
+          severity: warning
+          domain: collection
+        annotations:
+          summary: "node-exporter missing on at least one node"
+          description: "Fewer reachable node-exporters than nodes. Check the node-exporter DaemonSet in infra-monitoring."
+
+      - alert: KubeStateMetricsDown
+        expr: |
+          absent(up{job="kube-state-metrics"} == 1) and on () (count(up{job="kubelet"} == 1) > 0)
+        for: 15m
+        labels:
+          severity: critical
+          domain: collection
+        annotations:
+          summary: "kube-state-metrics unreachable"
+          description: "No more Kubernetes object metrics: the backup alerts no longer work. Check kube-state-metrics in infra-monitoring."
+
+      # alloy-metrics stopped: no kubelet metric reaches Mimir anymore.
+      - alert: MetricsCollectionStopped
+        expr: |
+          absent(up{job="kubelet"} == 1)
+        for: 10m
+        labels:
+          severity: critical
+          domain: collection
+        annotations:
+          summary: "Metrics collection stopped"
+          description: "No kubelet metric for 10 minutes: alloy-metrics is probably down (namespace monitoring)."
+
+      - alert: LogsCollectionIncomplete
+        expr: |
+          kube_daemonset_status_number_unavailable{job="kube-state-metrics", namespace="monitoring", daemonset="alloy-logs"} > 0
+        for: 15m
+        labels:
+          severity: warning
+          domain: collection
+        annotations:
+          summary: "alloy-logs unavailable on {{ $value }} node(s)"
+          description: "The logs of those nodes are no longer collected: kubectl get pods -n monitoring -l app.kubernetes.io/instance=alloy-logs -o wide"

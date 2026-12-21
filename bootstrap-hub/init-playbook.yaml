@@ -1,0 +1,140 @@
+---
+# Step 1/2 of the DevOps hub bootstrap: brings ArgoCD to life, with everything it needs.
+# Organised by function, in execution order: each section depends on the previous ones.
+# Dry-run: ansible-playbook init-playbook.yaml --check --diff
+# Replay one part: ansible-playbook init-playbook.yaml --tags <tag> (list in README.md)
+
+- name: Init of the DevOps hub
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/group_vars/all.yml"
+  # Applied to every k8s and helm task: none of them falls back to the current kubectl context.
+  module_defaults:
+    kubernetes.core.k8s:
+      context: "{{ devops_cluster_context }}"
+      state: present
+    kubernetes.core.helm:
+      context: "{{ devops_cluster_context }}"
+
+  tasks:
+    # === Namespaces ===
+
+    - name: Create the DevOps hub namespaces
+      # The Pod Security labels of sonarqube and monitoring are carried by devops_namespaces (group_vars/all.yml).
+      kubernetes.core.k8s:
+        definition:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: "{{ item.name }}"
+            labels: "{{ item.labels | default({}) }}"
+      loop: "{{ devops_namespaces }}"
+      loop_control:
+        label: "{{ item.name }}"
+      tags: [namespaces, sonarqube, monitoring]
+
+    # === RBAC ===
+
+    - name: Apply the hub-deployer ClusterRole and the per-namespace RoleBindings
+      # Limits ArgoCD's blast radius to the hub namespaces, regardless of our own rights.
+      kubernetes.core.k8s:
+        definition: "{{ lookup('template', 'templates/hub-deployer-rbac.yaml.j2') }}"
+      tags: [rbac]
+
+    - name: Apply the Alloy read ClusterRole (monitoring)
+      # Alloy itself is deployed through GitOps: only its ClusterRole, cluster-scoped, lives here.
+      kubernetes.core.k8s:
+        definition: "{{ lookup('template', 'templates/monitoring-alloy-rbac.yaml.j2') }}"
+      tags: [rbac, monitoring]
+
+    # === ArgoCD ===
+
+    - name: Add the ArgoCD Helm repository
+      kubernetes.core.helm_repository:
+        name: argo
+        repo_url: "{{ argocd_helm_repo_url }}"
+      tags: [argocd]
+
+    - name: Deploy ArgoCD
+      # Values and the reason behind each choice: templates/argocd-values.yaml.j2.
+      kubernetes.core.helm:
+        name: argocd
+        chart_ref: argo/{{ argocd_chart_name }}
+        chart_version: "{{ argocd_chart_version }}"
+        release_namespace: argocd
+        create_namespace: false
+        update_repo_cache: true
+        values: "{{ lookup('template', 'templates/argocd-values.yaml.j2') | from_yaml }}"
+      tags: [argocd]
+
+    - name: Deploy ArgoCD Image Updater
+      # Installed here rather than through GitOps: it creates CRDs and ClusterRoles, which the ArgoCD
+      # controller is deliberately not allowed to manage. See docs/image-updater.md.
+      kubernetes.core.helm:
+        name: argocd-image-updater
+        chart_ref: argo/argocd-image-updater
+        chart_version: "{{ argocd_image_updater_chart_version }}"
+        release_namespace: argocd
+        create_namespace: false
+        update_repo_cache: true
+        values:
+          config:
+            "git.user": "{{ image_updater_git_user }}"
+            "git.email": "{{ image_updater_git_email }}"
+      tags: [argocd, image-updater]
+
+    - name: Document the scoping on the ClusterRoles themselves (annotations)
+      # Documentation carried by the Kubernetes object itself, visible with kubectl describe.
+      kubernetes.core.k8s:
+        definition:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRole
+          metadata:
+            name: "{{ item.name }}"
+            annotations:
+              platform.example.com/rbac-scope-note: "{{ item.note }}"
+      loop:
+        - name: argocd-application-controller
+          note: >-
+            Rules emptied on purpose (rules: []). The actual rights come from the hub-deployer ClusterRole (one RoleBinding per namespace). To extend, add a namespace to hub-deployer.
+        - name: argocd-server
+          note: >-
+            Rules restricted to the resource kinds of the DevOps hub, no wildcard and no Secrets. To support a new resource kind in the ArgoCD UI (e.g. a new tool), add an apiGroup/resource rule in templates/argocd-values.yaml.j2.
+      loop_control:
+        label: "{{ item.name }}"
+      tags: [argocd]
+
+    # === Exposing the ArgoCD UI ===
+
+    - name: Create the IngressRoute of the ArgoCD UI
+      # IngressRoute (Traefik CRD): the object Traefik actually routes on this cluster.
+      # The ip-allowlist middleware is managed by the cluster administrators in the routes namespace.
+      # The ingress.class annotation is mandatory: without it, Traefik ignores the object (permanent 404).
+      # See gitops-hub/docs/routing.md.
+      kubernetes.core.k8s:
+        definition:
+          apiVersion: traefik.io/v1alpha1
+          kind: IngressRoute
+          metadata:
+            name: argocd-server
+            namespace: argocd
+            annotations:
+              kubernetes.io/ingress.class: "{{ traefik_ingress_class }}"
+          spec:
+            entryPoints:
+              - websecure
+            routes:
+              - kind: Rule
+                match: "Host(`{{ argocd_ingress_host }}`)"
+                middlewares:
+                  - name: ip-allowlist
+                    namespace: routes
+                services:
+                  - name: argocd-server
+                    namespace: argocd
+                    port: 80
+            tls:
+              secretName: "{{ argocd_tls_secret_name }}"
+      tags: [ingress]

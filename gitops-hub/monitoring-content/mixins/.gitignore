@@ -1,0 +1,3 @@
+# Former location of the mixins downloaded by jb (generate.sh now uses a temporary folder).
+# Kept ignored in case a vendor/ folder lingers: never committed.
+vendor/

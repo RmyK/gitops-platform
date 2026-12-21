@@ -1,0 +1,30 @@
+---
+argument_specs:
+  main:
+    short_description: Creates one dockerconfigjson Secret per namespace from a local, uncommitted file.
+    options:
+      registry_pull_secrets_context:
+        type: str
+        required: true
+        description: Kubeconfig context of the target cluster.
+      registry_pull_secrets_file:
+        type: path
+        required: true
+        description: >-
+          Local, uncommitted file defining the registry_pull_secrets list
+          (entries namespace, username, token).
+      registry_pull_secrets_allowed_namespaces:
+        type: list
+        elements: str
+        required: true
+        description: >-
+          Namespaces allowed on this cluster. Any other entry in the file makes the
+          role fail before touching the cluster.
+      registry_pull_secrets_secret_name:
+        type: str
+        default: gitlab-registry-creds
+        description: Name of the Secret created in each namespace.
+      registry_pull_secrets_server:
+        type: str
+        default: registry.example.com
+        description: Registry host.

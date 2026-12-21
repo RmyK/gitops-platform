@@ -1,0 +1,33 @@
+---
+# Resource names: identical on every cluster.
+argocd_rbac_service_account: argocd-manager
+argocd_rbac_token_secret: argocd-manager-token
+argocd_rbac_role: argocd-deployer
+argocd_rbac_role_binding: argocd-deployer-binding
+
+# Broad read (get/list/watch) for the ArgoCD cache, write restricted to the kinds actually managed.
+argocd_rbac_role_rules:
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources:
+      - services
+      - configmaps
+      - secrets
+      - serviceaccounts
+      - persistentvolumeclaims
+      - pods
+      - pods/log
+      - pods/exec
+      - pods/attach
+    verbs: ["create", "update", "patch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["create", "update", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["create", "update", "patch", "delete"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles", "rolebindings"]
+    verbs: ["create", "update", "patch", "delete"]

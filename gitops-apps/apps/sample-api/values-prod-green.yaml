@@ -1,0 +1,50 @@
+# sample-api, environment prod-green. Template for a new microservice: copy the folder, rename it, adjust the values.
+# image.tag is rewritten by the CI promotion job (ci-components/promote): do not edit it by hand outside dev.
+fullnameOverride: sample-api
+replicaCount: 2
+image:
+  repository: registry.example.com/platform/sample-api
+  tag: &imageTag "1.7.1"
+imagePullSecrets:
+  - name: gitlab-registry-creds     # created by bootstrap-cluster (tag registry)
+service:
+  port: 8080
+  targetPort: 8080
+envVars:
+  # Shared middleware of the environment, in its own namespace.
+  Redis__ConnectionString: "redis-sentinel.prod-shop-tools.svc.cluster.local:26379,abortConnect=false,serviceName=prod-shop-redis"
+  Vault__VaultUrl: "http://openbao-active.prod-shop-tools.svc.cluster.local:8200"
+  Bus__Host: "amqp://rabbitmq.prod-shop-tools.svc.cluster.local:5672"
+  Environment__Stage: "Production"
+  Environment__Color: "Green"
+  # Telemetry: sent to the cluster's Alloy agent, forwarded to the hub (see gitops-hub/docs/monitoring.md).
+  OTEL_SERVICE_NAME: "SampleApi"
+  OTEL_RESOURCE_ATTRIBUTES: "deployment.environment=prod-green"
+  ServiceVersion: *imageTag           # follows image.tag through the YAML alias, including after a promotion
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://alloy-otlp.monitoring.svc.cluster.local:4317"
+  OTEL_EXPORTER_OTLP_PROTOCOL: "grpc"
+# Starting point, to adjust from measurements: see docs/resources-and-probes.md.
+resources:
+  requests:
+    cpu: 100m
+    memory: 512Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+readinessProbe:
+  httpGet:
+    path: /health/ready
+    port: 8080
+  periodSeconds: 10
+  failureThreshold: 3
+livenessProbe:
+  httpGet:
+    path: /health/live
+    port: 8080
+  initialDelaySeconds: 30
+  periodSeconds: 20
+  failureThreshold: 3
+serviceAccount:
+  create: true
+ingress:
+  enabled: false

@@ -1,0 +1,25 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: shop
+  namespace: argocd
+spec:
+  description: Application microservices deployed on the workload clusters (qual and prod)
+  sourceRepos:
+    - https://gitlab.example.com/platform/gitops/gitops-apps.git
+    - https://gitlab.example.com/platform/shared/helm-microservice.git
+  # Deliberately limited to the application namespaces of the workload clusters, never argocd:
+  # a wrong namespace in a values file cannot escape this perimeter.
+  destinations:
+    - server: https://192.0.2.10:6443
+      namespace: dev-shop
+    - server: https://192.0.2.10:6443
+      namespace: rec-shop-blue
+    - server: https://192.0.2.10:6443
+      namespace: rec-shop-green
+    - server: https://192.0.2.20:6443
+      namespace: prod-shop-blue
+    - server: https://192.0.2.20:6443
+      namespace: prod-shop-green
+  # No cluster-scoped resources: the chart only creates namespaced objects.
+  clusterResourceWhitelist: []

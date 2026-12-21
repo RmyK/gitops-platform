@@ -1,0 +1,226 @@
+# alloy-metrics: a single pod, collects the metrics (to Mimir) and the Kubernetes events (to Loki). See docs/monitoring.md.
+# Prerequisite set by bootstrap-hub (init-playbook.yaml, tag rbac): ClusterRole monitoring-alloy.
+
+# Cluster-wide, hence outside this repository: ClusterRole in bootstrap-hub, PodLogs CRD not used.
+rbac:
+  create: false
+crds:
+  create: false
+
+controller:
+  type: deployment
+  # Only one: two collectors would send every metric and every event twice.
+  replicas: 1
+  updateStrategy:
+    type: Recreate
+  volumes:
+    extra:
+      - name: data
+        emptyDir: {}
+
+alloy:
+  # Nothing is sent to Grafana Labs.
+  enableReporting: false
+  # Buffer of the metrics not yet accepted by Mimir: survives a container restart, not a pod restart.
+  storagePath: /tmp/alloy
+  mounts:
+    extra:
+      - name: data
+        mountPath: /tmp/alloy
+  # The only cluster-specific values: the configuration below is reusable as is on the workload clusters,
+  # except the "LGTM stack" part, which only exists on the hub.
+  extraEnv:
+    - name: CLUSTER_NAME
+      value: hub
+    - name: TENANT_ID
+      value: hub
+    - name: MIMIR_URL
+      value: http://mimir-gateway.monitoring.svc.cluster.local/api/v1/push
+    - name: LOKI_URL
+      value: http://loki-gateway.monitoring.svc.cluster.local/loki/api/v1/push
+  configMap:
+    content: |
+      logging {
+        level = "warn"
+      }
+
+      // ===== Sending to the hub's stack =====
+
+      prometheus.remote_write "mimir" {
+        endpoint {
+          url     = sys.env("MIMIR_URL")
+          headers = { "X-Scope-OrgID" = sys.env("TENANT_ID") }
+        }
+        external_labels = { cluster = sys.env("CLUSTER_NAME") }
+      }
+
+      loki.write "loki" {
+        endpoint {
+          url       = sys.env("LOKI_URL")
+          tenant_id = sys.env("TENANT_ID")
+        }
+        external_labels = { cluster = sys.env("CLUSTER_NAME") }
+      }
+
+      // ===== Nodes: kubelet, containers (cAdvisor), system (the cluster's node-exporter) =====
+
+      discovery.kubernetes "nodes" {
+        role = "node"
+      }
+
+      // instance = node name, more readable than its address.
+      discovery.relabel "kubelet" {
+        targets = discovery.kubernetes.nodes.targets
+        rule {
+          source_labels = ["__meta_kubernetes_node_name"]
+          target_label  = "instance"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_node_name"]
+          target_label  = "node"
+        }
+      }
+
+      // Kubelets present a self-signed certificate: token authentication, without certificate verification.
+      prometheus.scrape "kubelet" {
+        targets           = discovery.relabel.kubelet.output
+        job_name          = "kubelet"
+        scheme            = "https"
+        metrics_path      = "/metrics"
+        scrape_interval   = "60s"
+        bearer_token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+        tls_config {
+          insecure_skip_verify = true
+        }
+        forward_to = [prometheus.remote_write.mimir.receiver]
+      }
+
+      prometheus.scrape "cadvisor" {
+        targets           = discovery.relabel.kubelet.output
+        job_name          = "cadvisor"
+        scheme            = "https"
+        metrics_path      = "/metrics/cadvisor"
+        scrape_interval   = "60s"
+        bearer_token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+        tls_config {
+          insecure_skip_verify = true
+        }
+        forward_to = [prometheus.relabel.cadvisor.receiver]
+      }
+
+      // High-cardinality, low-value metrics.
+      prometheus.relabel "cadvisor" {
+        rule {
+          source_labels = ["__name__"]
+          regex         = "container_(tasks_state|memory_failures_total|blkio_device_usage_total|threads_max|ulimits_soft|last_seen)"
+          action        = "drop"
+        }
+        forward_to = [prometheus.remote_write.mimir.receiver]
+      }
+
+      // node-exporter listens on each node's address, port 9100.
+      discovery.relabel "node_exporter" {
+        targets = discovery.relabel.kubelet.output
+        rule {
+          source_labels = ["__address__"]
+          regex         = "(.+):\\d+"
+          replacement   = "$1:9100"
+          target_label  = "__address__"
+        }
+      }
+
+      prometheus.scrape "node_exporter" {
+        targets         = discovery.relabel.node_exporter.output
+        job_name        = "node-exporter"
+        scrape_interval = "60s"
+        forward_to      = [prometheus.remote_write.mimir.receiver]
+      }
+
+      // ===== Kubernetes objects: the cluster's kube-state-metrics =====
+      // honor_labels: namespace, pod... describe the object, not kube-state-metrics itself.
+
+      prometheus.scrape "kube_state_metrics" {
+        targets = [{
+          "__address__" = "kube-state-metrics.infra-monitoring.svc.cluster.local:8080",
+        }]
+        job_name        = "kube-state-metrics"
+        honor_labels    = true
+        scrape_interval = "60s"
+        forward_to      = [prometheus.remote_write.mimir.receiver]
+      }
+
+      // ===== LGTM stack (hub only): Mimir, Loki, Tempo, Grafana, Alloy =====
+
+      discovery.kubernetes "monitoring" {
+        role = "pod"
+        namespaces {
+          names = ["monitoring"]
+        }
+      }
+
+      discovery.relabel "monitoring" {
+        targets = discovery.kubernetes.monitoring.targets
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_phase"]
+          regex         = "Pending|Succeeded|Failed|Completed"
+          action        = "drop"
+        }
+        // The nginx gateways expose no metrics on their http-metrics port.
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_component"]
+          regex         = "gateway"
+          action        = "drop"
+        }
+        // Metrics ports: http-metrics (Mimir, Loki, Alloy), prom-metrics (Tempo), grafana.
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_port_name"]
+          regex         = "http-metrics|prom-metrics|grafana"
+          action        = "keep"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          target_label  = "container"
+        }
+        // job = <namespace>/<component>, the form expected by the official Mimir and Loki dashboards.
+        rule {
+          source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_container_name"]
+          separator     = "/"
+          target_label  = "job"
+        }
+      }
+
+      prometheus.scrape "monitoring" {
+        targets         = discovery.relabel.monitoring.output
+        scrape_interval = "60s"
+        forward_to      = [prometheus.remote_write.mimir.receiver]
+      }
+
+      // ===== Kubernetes events, sent as logs =====
+
+      loki.source.kubernetes_events "events" {
+        job_name   = "kubernetes-events"
+        log_format = "logfmt"
+        forward_to = [loki.process.events.receiver]
+      }
+
+      loki.process "events" {
+        forward_to = [loki.write.loki.receiver]
+
+        // Namespaces of the cluster administrators: same exclusion as for the logs.
+        stage.match {
+          selector = "{namespace=~\"infra-.*\"}"
+          action   = "drop"
+        }
+        stage.label_drop {
+          values = ["instance"]
+        }
+      }

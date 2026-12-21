@@ -1,0 +1,124 @@
+spec:
+  inputs:
+    environment:
+      description: "Target environment (rec-blue, rec-green, prod-blue...). Used for the job name, the GitLab environment and the values file."
+      type: string
+    gitops-repo:
+      description: "GitOps repository holding the values files, without the scheme."
+      default: "gitlab.example.com/platform/gitops/gitops-apps.git"
+    values-path:
+      description: "Path of the values file in the GitOps repository. Empty = apps/<project>/values-<environment>.yaml."
+      default: ""
+    needs-job:
+      description: "Job publishing the release image. Promotion is only offered once this job is done."
+      default: "docker-publish"
+    git-user:
+      description: "Name used for the commits and tags created by the promotion."
+      default: "promotion"
+    git-email:
+      description: "Email used for the commits and tags. Must comply with the instance's push rules."
+      default: "promotion@example.com"
+    image:
+      description: "Image of the job. Must contain git and allow apk add."
+      default: "alpine/git:latest"
+    tier:
+      description: "GitLab deployment tier of the environment (production, staging...)."
+      default: "staging"
+---
+
+# Reusable base for projects promoting several images under the same version.
+# Deliberately has no input: this hidden job is redefined by every include of the
+# component, and only the last definition is kept. Everything depending on the inputs
+# must therefore be carried by the job extending it.
+#
+# A job extending this base must provide:
+#   - image, needs, manual_confirmation, environment:deployment_tier
+#   - variables: TARGET_ENV, PROMOTE_TARGETS (space-separated "image|values-file"
+#     pairs), GITOPS_REPO, GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL,
+#     GIT_COMMITTER_NAME, GIT_COMMITTER_EMAIL
+.promote-base:
+  stage: publish
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ $PROD_REF'
+      when: manual
+      allow_failure: true
+  variables:
+    GIT_DEPTH: "0"
+  environment:
+    name: $TARGET_ENV
+  script:
+    - apk add --no-cache git-cliff skopeo yq
+    - SOURCE_TAG="$CI_COMMIT_SHORT_SHA"
+    - TAG_EXISTS=false
+    - |
+      VERSION=$(git tag --points-at HEAD | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)
+      if [ -n "$VERSION" ]; then
+        echo "This commit already carries version $VERSION, reusing it."
+        TAG_EXISTS=true
+      else
+        VERSION=$(git-cliff --bumped-version)
+        LAST_TAG=$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' 2>/dev/null || true)
+        if [ "$VERSION" = "$LAST_TAG" ]; then
+          echo "No versionable change since version $LAST_TAG."
+          echo "All commits of this project since that tag are of ignored types (chore, ci, docs, test...)."
+          echo "To promote this commit, it must bring at least one feat or fix."
+          exit 1
+        fi
+        if git rev-parse "refs/tags/$VERSION" >/dev/null 2>&1; then
+          echo "Version $VERSION already exists on another commit: this one predates a published version."
+          echo "Promote a more recent commit."
+          exit 1
+        fi
+      fi
+    - echo "Promoting $SOURCE_TAG as version $VERSION to $TARGET_ENV"
+    - |
+      for target in $PROMOTE_TARGETS; do
+        IMAGE="${target%%|*}"
+        echo "Copying $IMAGE:$SOURCE_TAG to $IMAGE:$VERSION"
+        skopeo copy --all \
+          --src-creds "$CI_REGISTRY_USER:$CI_REGISTRY_PASSWORD" \
+          --dest-creds "$CI_REGISTRY_USER:$CI_REGISTRY_PASSWORD" \
+          "docker://$IMAGE:$SOURCE_TAG" \
+          "docker://$IMAGE:$VERSION"
+      done
+    - git clone "https://$GIT_AUTHOR_NAME:$PROMOTION_TOKEN@$GITOPS_REPO" /tmp/gitops
+    - |
+      cd /tmp/gitops
+      for target in $PROMOTE_TARGETS; do
+        VALUES="${target#*|}"
+        yq -i ".image.tag = \"$VERSION\"" "$VALUES"
+      done
+      git commit -am "chore: promote $CI_PROJECT_NAME $VERSION to $TARGET_ENV"
+      git push origin main
+    - cd "$CI_PROJECT_DIR"
+    - |
+      if [ "$TAG_EXISTS" = "false" ]; then
+        git tag -a "$VERSION" -m "Version $VERSION promoted to $TARGET_ENV"
+        git push "https://$GIT_AUTHOR_NAME:$PROMOTION_TOKEN@$CI_SERVER_HOST/$CI_PROJECT_PATH.git" "$VERSION"
+      else
+        echo "Tag $VERSION already present, nothing to push."
+      fi
+
+promote-$[[ inputs.environment ]]:
+  extends: .promote-base
+  manual_confirmation: "Confirm the promotion to $[[ inputs.environment ]]?"
+  image:
+    name: $[[ inputs.image ]]
+    entrypoint: [""]
+  needs:
+    - job: $[[ inputs.needs-job ]]
+      artifacts: false
+  environment:
+    deployment_tier: $[[ inputs.tier ]]
+  variables:
+    TARGET_ENV: "$[[ inputs.environment ]]"
+    VALUES_PATH: "$[[ inputs.values-path ]]"
+    GITOPS_REPO: "$[[ inputs.gitops-repo ]]"
+    GIT_AUTHOR_NAME: "$[[ inputs.git-user ]]"
+    GIT_AUTHOR_EMAIL: "$[[ inputs.git-email ]]"
+    GIT_COMMITTER_NAME: "$[[ inputs.git-user ]]"
+    GIT_COMMITTER_EMAIL: "$[[ inputs.git-email ]]"
+  script:
+    - VALUES_FILE="${VALUES_PATH:-apps/$CI_PROJECT_NAME/values-$TARGET_ENV.yaml}"
+    - PROMOTE_TARGETS="$CI_REGISTRY_IMAGE|$VALUES_FILE"
+    - !reference [.promote-base, script]

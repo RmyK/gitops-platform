@@ -1,0 +1,89 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: flagsmith-pgdump
+  namespace: flagsmith
+spec:
+  # After the OpenBao snapshot (2:00) and the SonarQube dump (2:20)
+  schedule: "40 2 * * *"
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 3
+  successfulJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 3600
+      template:
+        metadata:
+          labels:
+            # Allowed by allow-flagsmith-postgresql (manifests/network-policies/)
+            app: flagsmith-pgdump
+        spec:
+          # Never rather than OnFailure: each attempt gets its own pod, kept with its logs
+          restartPolicy: Never
+          # Pod Security "restricted" level. The image's postgres UID: on NFSv4 a numeric UID maps correctly, root does not (see docs/flagsmith.md)
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: pgdump
+              # Same major version as the server (manifests/databases/): pg_dump refuses a server newer than itself
+              image: postgres:16
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              command:
+                - bash
+                - -c
+                # Same script as sonarqube-pgdump-cronjob.yaml: keep them identical
+                - |
+                  set -euo pipefail
+                  cd /backups
+                  rm -f "$PGDATABASE"-*.dump.tmp
+                  f="$PGDATABASE-$(date +%Y%m%d-%H%M%S).dump"
+                  pg_dump --format=custom --file="$f.tmp"
+                  pg_restore --list "$f.tmp" > /dev/null
+                  mv "$f.tmp" "$f"
+                  echo "OK: $f ($(du -h "$f" | cut -f1))"
+                  ls -1 "$PGDATABASE"-*.dump | sort -r | tail -n +$((KEEP + 1)) | while read -r old; do
+                    rm -f "$old" && echo "deleted: $old"
+                  done
+              env:
+                - name: KEEP
+                  value: "14"
+                # Variables read directly by pg_dump
+                - name: PGHOST
+                  value: flagsmith-postgresql
+                - name: PGDATABASE
+                  value: flagsmith
+                - name: PGUSER
+                  value: flagsmith
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: flagsmith-postgresql-password
+                      key: password
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi
+              volumeMounts:
+                - name: backups
+                  mountPath: /backups
+                # The only writable location besides /backups (readOnlyRootFilesystem): temporary files of bash/sort
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: flagsmith-pgdump
+            - name: tmp
+              emptyDir:
+                sizeLimit: 64Mi

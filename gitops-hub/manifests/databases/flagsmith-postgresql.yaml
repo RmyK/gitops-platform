@@ -1,0 +1,72 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: flagsmith-postgresql
+  namespace: flagsmith
+spec:
+  clusterIP: None
+  selector:
+    app: flagsmith-postgresql
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: flagsmith-postgresql
+  namespace: flagsmith
+spec:
+  serviceName: flagsmith-postgresql
+  replicas: 1
+  selector:
+    matchLabels:
+      app: flagsmith-postgresql
+  template:
+    metadata:
+      labels:
+        app: flagsmith-postgresql
+    spec:
+      # Straight as postgres (999) on NFS: the entrypoint attempts no chown, and initdb creates PGDATA with the right owner.
+      # Validated on NFS 4.2: root shows up as 4294967294 there (NFSv4 idmap), but UID 999 maps correctly.
+      securityContext:
+        runAsUser: 999
+        runAsGroup: 999
+      containers:
+        - name: postgresql
+          image: postgres:16
+          ports:
+            - containerPort: 5432
+          env:
+            # Subdirectory created by initdb, rather than a subPath created by the kubelet as root
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            - name: POSTGRES_DB
+              value: "flagsmith"
+            - name: POSTGRES_USER
+              value: "flagsmith"
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: flagsmith-postgresql-password
+                  key: password
+          resources:
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        # reclaimPolicy: Delete on this class: switch the PV to Retain after the first sync (see docs/flagsmith.md)
+        storageClassName: nfs-backup
+        resources:
+          requests:
+            storage: 5Gi

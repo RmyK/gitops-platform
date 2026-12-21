@@ -1,0 +1,15 @@
+# Helm
+*.tgz
+Chart.lock
+/charts/
+
+# Local rendering (helm template > out.yaml, helm install --dry-run)
+*.rendered.yaml
+debug-template.yaml
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp

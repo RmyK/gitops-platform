@@ -1,0 +1,39 @@
+---
+# Scoped precisely to argocd-server (same labels as the NetworkPolicy the chart used to generate, checked with kubectl describe), not the whole namespace: the other components (repo-server, redis, dex, controller...) are not isolated, so their internal traffic keeps working.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress-argocd-server
+  namespace: argocd
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: argocd
+      app.kubernetes.io/name: argocd-server
+  policyTypes:
+    - Ingress
+---
+# Port 8080: a NetworkPolicy's port field targets the pod's actual port (targetPort), not the Service port (80/443, a mere mapping done by the Service, unrelated to the traffic actually reaching the pod). Checked with kubectl get svc argocd-server -o jsonpath='{.spec.ports}'. Two sources: gitlab-runners (sync triggered through the API) and the Traefik namespace (human UI access through the IngressRoute).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-argocd-server-clients
+  namespace: argocd
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: argocd
+      app.kubernetes.io/name: argocd-server
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gitlab-runners
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+      ports:
+        - port: 8080
+          protocol: TCP

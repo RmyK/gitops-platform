@@ -1,0 +1,20 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: shop-appproject-sync
+  namespace: argocd
+spec:
+  # project: default, on purpose: this Application manages the "shop" AppProject itself,
+  # so it cannot declare project: shop before that project exists. It never manages anything but bootstrap/.
+  project: default
+  source:
+    repoURL: https://gitlab.example.com/platform/gitops/gitops-apps.git
+    targetRevision: main
+    path: bootstrap
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

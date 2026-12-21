@@ -1,0 +1,35 @@
+spec:
+  inputs:
+    mirror-project:
+      description: "GitLab project hosting the sarif-converter mirror"
+      default: "platform/ci-tools"
+    version:
+      description: "Version of sarif-converter to use"
+      default: "latest"
+---
+# The to-be-continuous dotnet template downloads sarif-converter from gitlab.com in every job,
+# which triggers 429 errors (limit of 60 requests/hour per IP) and can cache a bogus binary
+# (the error page instead of the executable). The mirror's version is dropped here instead:
+# the template sees the binary present and downloads nothing.
+# The file is overwritten in every job, which also neutralises a poisoned cache.
+.sarif-converter-download:
+  script:
+    - |
+      mirror_project="$[[ inputs.mirror-project ]]"
+      sarif_url="${CI_API_V4_URL}/projects/${mirror_project//\//%2F}/packages/generic/sarif-converter/$[[ inputs.version ]]/sarif-converter-linux-$(_dotnet_cpu_architecture)"
+      log_info "Fetching sarif-converter from the internal mirror ... ${sarif_url}"
+      mkdir -p "$DOTNET_CLI_HOME/bin"
+      maybe_install_packages curl
+      curl -fsSL --retry 3 --header "JOB-TOKEN: $CI_JOB_TOKEN" -o "$DOTNET_CLI_HOME/bin/sarif" "$sarif_url"
+      chmod +x "$DOTNET_CLI_HOME/bin/sarif"
+      "$DOTNET_CLI_HOME/bin/sarif" --version
+
+dotnet-build:
+  before_script:
+    - !reference [.dotnet-env-base, before_script]
+    - !reference [.sarif-converter-download, script]
+
+dotnet-semgrep:
+  before_script:
+    - !reference [.dotnet-base, before_script]
+    - !reference [.sarif-converter-download, script]

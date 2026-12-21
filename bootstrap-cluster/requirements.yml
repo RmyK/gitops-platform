@@ -1,0 +1,6 @@
+---
+# Pinned version: a new version is validated on qual before being used on prod.
+collections:
+  - name: git@gitlab.example.com:platform/shared/ansible-cluster.git
+    type: git
+    version: 1.0.0

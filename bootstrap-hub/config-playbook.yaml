@@ -1,0 +1,558 @@
+---
+# Step 2/2 of the DevOps hub bootstrap: creates the Secrets the GitOps-managed tools need.
+# One section per tool, one tag per section: sections are independent from each other.
+# Dry-run: ansible-playbook config-playbook.yaml --check (--diff would show nothing, because of no_log)
+# Replay one part: ansible-playbook config-playbook.yaml --tags <tag> (list in README.md)
+#
+# To add a Secret: copy an existing task, inside the block, and keep its when, which skips the task
+# as long as the value is not filled in. Values and file layout: docs/secrets.md.
+
+- name: Post-deployment configuration of the DevOps hub tools
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/group_vars/all.yml"
+  # Applied to every k8s task: none of them falls back to the current kubectl context.
+  module_defaults:
+    kubernetes.core.k8s:
+      context: "{{ devops_cluster_context }}"
+      state: present
+
+  tasks:
+    # === Loading the secrets (always run, whatever the tags) ===
+
+    - name: Read the group_vars/*-secret.yaml files
+      # A missing file is simply ignored. Invalid YAML stops the playbook and names the file.
+      # The committed *.yaml.example templates do not match the pattern.
+      ansible.builtin.include_vars:
+        dir: "{{ playbook_dir }}/group_vars"
+        files_matching: '-secret\.yaml$'
+        name: raw_secrets
+      no_log: true
+      tags: [always]
+
+    - name: Keep only the filled-in values (not empty, no CHANGEME or <placeholder> left)
+      # Result: secret.<key> only exists if the value is usable, hence the when conditions below.
+      ansible.builtin.set_fact:
+        secret: "{{ raw_secrets | dict2items | selectattr('value') | rejectattr('value', 'search', '^CHANGEME|<[^>]+>') | items2dict }}"
+      no_log: true
+      tags: [always]
+
+    # === Creating the Secrets ===
+
+    - name: Create the Secrets
+      # no_log applies to every task of the block: a new Secret cannot forget it.
+      # On failure, the rescue at the bottom of this block prints the error.
+      no_log: true
+      block:
+        # === Workload clusters (tag clusters) ===
+
+        - name: Register the qual cluster in ArgoCD
+          # Token and CA fetched by hand from the cluster, never generated here: the ServiceAccount on the
+          # workload cluster is managed by bootstrap-cluster. See docs/secrets.md.
+          # namespaces: ArgoCD only works inside these namespaces, matching the namespace-scoped rights it has there.
+          kubernetes.core.k8s:
+            definition:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: qual
+                namespace: argocd
+                labels:
+                  argocd.argoproj.io/secret-type: cluster
+              stringData:
+                name: qual
+                server: "{{ secret.qual_api_url }}"
+                namespaces: "{{ qual_namespaces | join(',') }}"
+                config: |
+                  {
+                    "bearerToken": "{{ secret.qual_bearer_token }}",
+                    "tlsClientConfig": {
+                      "insecure": false,
+                      "caData": "{{ secret.qual_ca_data }}"
+                    }
+                  }
+          when:
+            - secret.qual_api_url is defined
+            - secret.qual_bearer_token is defined
+            - secret.qual_ca_data is defined
+          tags: [clusters]
+
+        - name: Register the prod cluster in ArgoCD
+          kubernetes.core.k8s:
+            definition:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: prod
+                namespace: argocd
+                labels:
+                  argocd.argoproj.io/secret-type: cluster
+              stringData:
+                name: prod
+                server: "{{ secret.prod_api_url }}"
+                namespaces: "{{ prod_namespaces | join(',') }}"
+                config: |
+                  {
+                    "bearerToken": "{{ secret.prod_bearer_token }}",
+                    "tlsClientConfig": {
+                      "insecure": false,
+                      "caData": "{{ secret.prod_ca_data }}"
+                    }
+                  }
+          when:
+            - secret.prod_api_url is defined
+            - secret.prod_bearer_token is defined
+            - secret.prod_ca_data is defined
+          tags: [clusters]
+
+        # === ArgoCD Dex (tag argocd-dex) ===
+
+        - name: Create the GitLab OAuth application Secret for Dex
+          # Referenced from argocd-cm ($argocd-dex-gitlab:clientID): without the part-of: argocd label,
+          # ArgoCD does not resolve the reference.
+          kubernetes.core.k8s:
+            definition:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: argocd-dex-gitlab
+                namespace: argocd
+                labels:
+                  app.kubernetes.io/part-of: argocd
+              type: Opaque
+              stringData:
+                clientID: "{{ secret.argocd_gitlab_client_id }}"
+                clientSecret: "{{ secret.argocd_gitlab_client_secret }}"
+          when:
+            - secret.argocd_gitlab_client_id is defined
+            - secret.argocd_gitlab_client_secret is defined
+          tags: [argocd-dex]
+
+        # === ArgoCD Image Updater (tag image-updater) ===
+
+        - name: Create the GitLab registry access Secret for Image Updater
+          # Group deploy token, scope read_registry only: lists the image tags.
+          kubernetes.core.k8s:
+            definition:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: gitlab-registry-image-updater
+                namespace: argocd
+              type: kubernetes.io/dockerconfigjson
+              stringData:
+                .dockerconfigjson: >-
+                  {{ {'auths': {registry_host: {
+                       'username': secret.argocd_image_updater_registry_user,
+                       'password': secret.argocd_image_updater_registry_token,
+                       'auth': (secret.argocd_image_updater_registry_user ~ ':' ~ secret.argocd_image_updater_registry_token) | b64encode
+                     }}} | to_json }}
+          when:
+            - secret.argocd_image_updater_registry_user is defined
+            - secret.argocd_image_updater_registry_token is defined
+          tags: [image-updater]
+
+        - name: Create the Git write Secret (gitops-apps) for Image Updater
+          # Project access token of gitops-apps, scope write_repository only:
+          # lets Image Updater commit the new dev tags.
+          kubernetes.core.k8s:
+            definition:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: gitops-apps-image-updater
+                namespace: argocd
+              type: Opaque
+              stringData:
+                username: "{{ secret.argocd_image_updater_git_user }}"
+                password: "{{ secret.argocd_image_updater_git_token }}"
+          when:
+            - secret.argocd_image_updater_git_user is defined
+            - secret.argocd_image_updater_git_token is defined
+          tags: [image-updater]
+
+        # === GitLab Runner (tag gitlab-runner) ===
+
+        - name: Create the GitLab Runner token Secret
+          # Both keys are required by the chart, runner-registration-token stays empty.
+          # See gitops-hub/docs/gitlab-runner.md.
+          kubernetes.core.k8s:
+            definition:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: gitlab-runner-token
+                namespace: gitlab-runners
+              stringData:
+                runner-token: "{{ secret.gitlab_runner_token }}"
+                runner-registration-token: ""
+          when: secret.gitlab_runner_token is defined
+          tags: [gitlab-runner]
+
+        # === SonarQube (tag sonarqube) ===
+
+        - name: Create the SonarQube monitoring passcode Secret
+          kubernetes.core.k8s:
+            definition:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: sonarqube-monitoring-passcode
+                namespace: sonarqube
+              stringData:
+                passcode: "{{ secret.sonarqube_monitoring_passcode }}"
+          when: secret.sonarqube_monitoring_passcode is defined
+          tags: [sonarqube]
+
+        - name: Create the SonarQube Postgres password Secret
+          # Read by Postgres only at the very first initialisation of the volume,
+          # and by SonarQube (jdbcSecretName/jdbcSecretPasswordKey) on every connection.
+          kubernetes.core.k8s:
+            definition:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: sonarqube-postgresql-password
+                namespace: sonarqube
+              stringData:
+                password: "{{ secret.sonarqube_postgresql_password }}"
+          when: secret.sonarqube_postgresql_password is defined
+          tags: [sonarqube]
+
+        # === Flagsmith (tag flagsmith) ===
+
+        - name: Create the Flagsmith Postgres password Secret
+          # Read by Postgres only at the very first initialisation of the volume.
+          kubernetes.core.k8s:
+            definition:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: flagsmith-postgresql-password
+                namespace: flagsmith
+              stringData:
+                password: "{{ secret.flagsmith_postgresql_password }}"
+          when: secret.flagsmith_postgresql_password is defined
+          tags: [flagsmith]
+
+        - name: Create the Flagsmith database URL Secret
+          # The chart only accepts the full URL (databaseExternal.urlFromExistingSecret):
+          # built here from the same password as the previous Secret, never typed separately.
+          kubernetes.core.k8s:
+            definition:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: flagsmith-database-url
+                namespace: flagsmith
+              stringData:
+                url: "postgres://flagsmith:{{ secret.flagsmith_postgresql_password | urlencode }}@flagsmith-postgresql:5432/flagsmith"
+          when: secret.flagsmith_postgresql_password is defined
+          tags: [flagsmith]
+
+        - name: Create the Flagsmith API Django SECRET_KEY Secret
+          kubernetes.core.k8s:
+            definition:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: flagsmith-api-secret-key
+                namespace: flagsmith
+              stringData:
+                secret-key: "{{ secret.flagsmith_api_secret_key }}"
+          when: secret.flagsmith_api_secret_key is defined
+          tags: [flagsmith]
+
+        # === Monitoring, LGTM stack (tag monitoring) ===
+        # One S3 account per bucket. Each Secret is only created once all its accounts are filled in:
+        # a partial Secret would start the component with an empty key. See docs/secrets.md.
+
+        - name: Create the Mimir S3 access Secret
+          kubernetes.core.k8s:
+            definition:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: mimir-s3
+                namespace: monitoring
+              type: Opaque
+              stringData:
+                BLOCKS_ACCESS_KEY_ID: "{{ secret.mimir_blocks_access_key_id }}"                   # bucket mimir-blocks
+                BLOCKS_SECRET_ACCESS_KEY: "{{ secret.mimir_blocks_secret_access_key }}"
+                RULER_ACCESS_KEY_ID: "{{ secret.mimir_ruler_access_key_id }}"                     # bucket mimir-ruler
+                RULER_SECRET_ACCESS_KEY: "{{ secret.mimir_ruler_secret_access_key }}"
+                ALERTMANAGER_ACCESS_KEY_ID: "{{ secret.mimir_alertmanager_access_key_id }}"       # bucket mimir-alertmanager
+                ALERTMANAGER_SECRET_ACCESS_KEY: "{{ secret.mimir_alertmanager_secret_access_key }}"
+          when:
+            - secret.mimir_blocks_access_key_id is defined
+            - secret.mimir_blocks_secret_access_key is defined
+            - secret.mimir_ruler_access_key_id is defined
+            - secret.mimir_ruler_secret_access_key is defined
+            - secret.mimir_alertmanager_access_key_id is defined
+            - secret.mimir_alertmanager_secret_access_key is defined
+          tags: [monitoring]
+
+        - name: Create the Loki S3 access Secret
+          kubernetes.core.k8s:
+            definition:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: loki-s3
+                namespace: monitoring
+              type: Opaque
+              stringData:
+                CHUNKS_ACCESS_KEY_ID: "{{ secret.loki_chunks_access_key_id }}"                    # bucket loki-chunks
+                CHUNKS_SECRET_ACCESS_KEY: "{{ secret.loki_chunks_secret_access_key }}"
+                RULER_ACCESS_KEY_ID: "{{ secret.loki_ruler_access_key_id }}"                      # bucket loki-ruler
+                RULER_SECRET_ACCESS_KEY: "{{ secret.loki_ruler_secret_access_key }}"
+          when:
+            - secret.loki_chunks_access_key_id is defined
+            - secret.loki_chunks_secret_access_key is defined
+            - secret.loki_ruler_access_key_id is defined
+            - secret.loki_ruler_secret_access_key is defined
+          tags: [monitoring]
+
+        - name: Create the Tempo S3 access Secret
+          kubernetes.core.k8s:
+            definition:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: tempo-s3
+                namespace: monitoring
+              type: Opaque
+              stringData:
+                TRACES_ACCESS_KEY_ID: "{{ secret.tempo_traces_access_key_id }}"                   # bucket tempo-traces
+                TRACES_SECRET_ACCESS_KEY: "{{ secret.tempo_traces_secret_access_key }}"
+          when:
+            - secret.tempo_traces_access_key_id is defined
+            - secret.tempo_traces_secret_access_key is defined
+          tags: [monitoring]
+
+        - name: Create the Grafana local admin account Secret
+          # Break-glass account if GitLab is down. Read by the chart through admin.existingSecret:
+          # without it, the chart generates a new password on every ArgoCD render. See docs/secrets.md.
+          kubernetes.core.k8s:
+            definition:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: grafana-admin
+                namespace: monitoring
+              type: Opaque
+              stringData:
+                admin-user: "{{ secret.grafana_admin_user }}"
+                admin-password: "{{ secret.grafana_admin_password }}"
+          when:
+            - secret.grafana_admin_user is defined
+            - secret.grafana_admin_password is defined
+          tags: [monitoring]
+
+        - name: Create the GitLab OAuth application Secret for Grafana
+          # Keys named after Grafana's environment variables: injected as is (envFromSecrets).
+          kubernetes.core.k8s:
+            definition:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: grafana-gitlab-oauth
+                namespace: monitoring
+              type: Opaque
+              stringData:
+                GF_AUTH_GITLAB_CLIENT_ID: "{{ secret.grafana_gitlab_client_id }}"
+                GF_AUTH_GITLAB_CLIENT_SECRET: "{{ secret.grafana_gitlab_client_secret }}"
+          when:
+            - secret.grafana_gitlab_client_id is defined
+            - secret.grafana_gitlab_client_secret is defined
+          tags: [monitoring]
+
+        - name: Create the telemetry entry point authentication Secret
+          # Read by the Traefik middleware telemetry-auth (gitops-hub): one user per workload cluster,
+          # whose name becomes the tenant. bcrypt hash with a salt derived from the password: rerunning does not
+          # change the Secret. A cluster whose password is not filled in is simply left out.
+          # Prerequisite: passlib and bcrypt in Ansible's Python environment (README, Prerequisites).
+          vars:
+            telemetry_users: >-
+              {%- set lines = [] -%}
+              {%- for cluster in telemetry_clusters -%}
+              {%- set key = 'telemetry_' ~ cluster ~ '_password' -%}
+              {%- if key in secret -%}
+              {%- set _ = lines.append(cluster ~ ':' ~ (secret[key] | password_hash('bcrypt', salt=(secret[key] | hash('sha256'))[:22]))) -%}
+              {%- endif -%}
+              {%- endfor -%}
+              {{ lines | join('\n') }}
+          kubernetes.core.k8s:
+            definition:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: telemetry-auth
+                namespace: monitoring
+              type: Opaque
+              stringData:
+                users: "{{ telemetry_users }}"
+          when: telemetry_users | length > 0
+          tags: [monitoring]
+
+      rescue:
+        - name: Print the error, without the secret values
+          # no_log also hides errors: only the task name and the message are printed here.
+          # tags always: without it, this rescue would be skipped when running with --tags.
+          ansible.builtin.fail:
+            msg: "Task '{{ ansible_failed_task.name }}' failed: {{ ansible_failed_result.msg | default('no message') }}"
+          no_log: false
+          tags: [always]
+
+    # === OpenBao Kubernetes auth (tag openbao) ===
+
+    - name: Configure the OpenBao Kubernetes auth for the snapshot job
+      # bao commands run inside openbao-0, with the root token typed at the prompt: it is written nowhere.
+      # Initial configuration only: each step reads the current state first, and only writes what is missing or different.
+      # Details and reasons for each parameter: docs/secrets.md, OpenBao snapshot section.
+      # k8s_exec pitfall: it runs the command even in --check, and does not fail on a non-zero rc.
+      # Hence the "not ansible_check_mode" on every write, and the explicit failed_when.
+      no_log: true
+      tags: [openbao]
+      vars:
+        bao_exec_prefix: "env BAO_TOKEN={{ bao_root_prompt.user_input | default('') | quote }} bao"
+        bao_token_given: "{{ bao_root_prompt.user_input | default('') | length > 0 }}"
+        bao_kubernetes_host: "https://kubernetes.default.svc:443"
+        # Expected role, in the shape OpenBao returns it on read (lists, durations in seconds),
+        # so it can be compared as is with the current state.
+        bao_snapshot_role:
+          bound_service_account_names: [openbao-snapshot]   # only this ServiceAccount...
+          bound_service_account_namespaces: [openbao]       # ...from this namespace can log in
+          audience: openbao                                  # ServiceAccount token issued for OpenBao only
+          token_policies: [snapshot]                         # existing policy, read on sys/storage/raft/snapshot
+          token_no_default_policy: true                      # no right other than this policy
+          token_ttl: 300                                     # 5 min, a snapshot takes less than 10 s
+          token_max_ttl: 600                                 # 10 min
+        # Same values, in the format bao write expects (comma-separated lists, lowercase booleans).
+        bao_snapshot_role_args: >-
+          {% for k, v in bao_snapshot_role.items() %}{{ k }}={{ v | join(',') if v is not string and v is iterable else v | string | lower }} {% endfor %}
+        # State found before any write.
+        bao_k8s_present: "{{ 'kubernetes/' in (bao_auth_list.stdout | from_json) }}"
+        bao_k8s_config_ok: >-
+          {{ bao_current_config is not skipped
+             and (bao_current_config.stdout | from_json).data.kubernetes_host | default('') == bao_kubernetes_host }}
+        bao_k8s_role_ok: >-
+          {{ bao_current_role is not skipped and bao_current_role.rc == 0
+             and bao_snapshot_role == ((bao_current_role.stdout | from_json).data | dict2items
+                                       | selectattr('key', 'in', bao_snapshot_role.keys() | list) | items2dict) }}
+      block:
+        - name: Ask for the OpenBao root token (leave empty to skip this part)
+          ansible.builtin.pause:
+            prompt: "OpenBao root token, hidden input (Enter alone to skip the Kubernetes auth)"
+            echo: false
+          register: bao_root_prompt
+
+        # --- Reads: also run in --check, they validate the token and the access to OpenBao ---
+
+        - name: List the OpenBao auth methods
+          kubernetes.core.k8s_exec:
+            context: "{{ devops_cluster_context }}"
+            namespace: openbao
+            pod: openbao-0
+            command: "{{ bao_exec_prefix }} auth list -format=json"
+          register: bao_auth_list
+          changed_when: false
+          failed_when: bao_auth_list.rc != 0
+          when: bao_token_given
+
+        - name: Read the current Kubernetes auth config (if already enabled)
+          kubernetes.core.k8s_exec:
+            context: "{{ devops_cluster_context }}"
+            namespace: openbao
+            pod: openbao-0
+            command: "{{ bao_exec_prefix }} read -format=json auth/kubernetes/config"
+          register: bao_current_config
+          changed_when: false
+          failed_when: bao_current_config.rc != 0
+          when:
+            - bao_token_given
+            - bao_k8s_present
+
+        - name: Read the current openbao-snapshot role (if the auth is already enabled)
+          # rc 2: the role does not exist yet, not an error.
+          kubernetes.core.k8s_exec:
+            context: "{{ devops_cluster_context }}"
+            namespace: openbao
+            pod: openbao-0
+            command: "{{ bao_exec_prefix }} read -format=json auth/kubernetes/role/openbao-snapshot"
+          register: bao_current_role
+          changed_when: false
+          failed_when: bao_current_role.rc not in [0, 2]
+          when:
+            - bao_token_given
+            - bao_k8s_present
+
+        - name: Tell what is going to be done
+          # In --check, writes show up as skipping even when they are needed:
+          # this message removes the ambiguity. No sensitive value, hence no_log: false.
+          ansible.builtin.debug:
+            msg: >-
+              {%- if not bao_k8s_present -%}
+              Kubernetes auth not enabled: {{ 'it will be by rerunning without --check.' if ansible_check_mode else 'enabling it now.' }}
+              {%- elif bao_k8s_config_ok and bao_k8s_role_ok -%}
+              Kubernetes auth already in place, nothing to do.
+              {%- else -%}
+              Kubernetes auth enabled, to update: {{ (([] if bao_k8s_config_ok else ['config']) + ([] if bao_k8s_role_ok else ['openbao-snapshot role'])) | join(', ') }}.
+              {{ 'Update by rerunning without --check.' if ansible_check_mode else 'Updating now.' }}
+              {%- endif -%}
+          no_log: false
+          when: bao_token_given
+
+        # --- Writes: never in --check, and only when needed ---
+
+        - name: Enable the Kubernetes auth
+          # A second enable would fail with "path is already in use".
+          kubernetes.core.k8s_exec:
+            context: "{{ devops_cluster_context }}"
+            namespace: openbao
+            pod: openbao-0
+            command: "{{ bao_exec_prefix }} auth enable kubernetes"
+          register: bao_auth_enable
+          failed_when: bao_auth_enable.rc != 0
+          when:
+            - bao_token_given
+            - not ansible_check_mode
+            - not bao_k8s_present
+
+        - name: Configure the Kubernetes auth
+          # Neither CA nor token as parameters: OpenBao uses those of its own ServiceAccount, which
+          # openbao-server-binding (system:auth-delegator) allows to have tokens reviewed.
+          kubernetes.core.k8s_exec:
+            context: "{{ devops_cluster_context }}"
+            namespace: openbao
+            pod: openbao-0
+            command: "{{ bao_exec_prefix }} write auth/kubernetes/config kubernetes_host={{ bao_kubernetes_host }}"
+          register: bao_auth_config
+          failed_when: bao_auth_config.rc != 0
+          when:
+            - bao_token_given
+            - not ansible_check_mode
+            - not bao_k8s_config_ok
+
+        - name: Create the openbao-snapshot role of the snapshot job
+          kubernetes.core.k8s_exec:
+            context: "{{ devops_cluster_context }}"
+            namespace: openbao
+            pod: openbao-0
+            command: "{{ bao_exec_prefix }} write auth/kubernetes/role/openbao-snapshot {{ bao_snapshot_role_args }}"
+          register: bao_snapshot_role_written
+          failed_when: bao_snapshot_role_written.rc != 0
+          when:
+            - bao_token_given
+            - not ansible_check_mode
+            - not bao_k8s_role_ok
+
+      rescue:
+        - name: Print the OpenBao error, without the root token
+          # bao's stderr never contains the token, unlike the command itself.
+          ansible.builtin.fail:
+            msg: "Task '{{ ansible_failed_task.name }}' failed: {{ ansible_failed_result.stderr | default(ansible_failed_result.msg) | default('no message') }}"
+          no_log: false
+          tags: [always]

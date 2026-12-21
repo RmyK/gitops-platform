@@ -1,0 +1,18 @@
+---
+namespace: platform
+name: cluster
+# Must match the Git tag of the version (checked by the CI).
+version: 1.0.0
+readme: README.md
+authors:
+  - Platform team
+description: Generic bootstrap roles for Kubernetes clusters (ArgoCD RBAC, registry pull secrets).
+repository: https://gitlab.example.com/platform/shared/ansible-cluster
+tags:
+  - kubernetes
+dependencies:
+  kubernetes.core: ">=3.0.0"
+build_ignore:
+  - .gitignore
+  - .gitlab-ci.yml
+  - "*.tar.gz"

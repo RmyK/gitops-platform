@@ -1,0 +1,137 @@
+# alloy-otlp on the workload clusters (qual, prod): OTLP collector receiving the applications' telemetry
+# (logs, traces, metrics), adding the Kubernetes context and relaying it as OTLP to the hub, with no conversion.
+# Shared configuration; cluster-specific values (name, credentials): values/agents/<cluster>.yaml.
+# Address for the applications: http://alloy-otlp.monitoring.svc.cluster.local:4317 (gRPC) or :4318 (HTTP).
+# See docs/monitoring.md, "Application OTLP collector".
+
+rbac:
+  create: false
+crds:
+  create: false
+
+# No ServiceAccount of its own: reuses alloy-metrics' (created by alloy-metrics-<cluster>), to which the cluster
+# administrators bound the monitoring-alloy ClusterRole (read on pods). Used to find namespace and pod from the sender's address.
+serviceAccount:
+  create: false
+  name: alloy-metrics
+
+controller:
+  type: deployment
+  # 2 replicas: if one pod restarts, the other keeps receiving. Applications are not finely balanced
+  # (long-lived gRPC connections), but fail over to the other pod when one stops.
+  replicas: 2
+
+alloy:
+  # Nothing is sent to Grafana Labs.
+  enableReporting: false
+  # The memory guard (memory_limiter) is set as a percentage of the limit: the limit must be declared.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
+  extraPorts:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: 4317
+      protocol: TCP
+    - name: otlp-http
+      port: 4318
+      targetPort: 4318
+      protocol: TCP
+  configMap:
+    content: |
+      logging {
+        level = "warn"
+      }
+
+      // ===== Receiving: OTLP gRPC (4317) and HTTP (4318), from the cluster's applications =====
+
+      otelcol.receiver.otlp "apps" {
+        grpc {
+          endpoint = "0.0.0.0:4317"
+        }
+        http {
+          endpoint = "0.0.0.0:4318"
+        }
+        output {
+          metrics = [otelcol.processor.memory_limiter.apps.input]
+          logs    = [otelcol.processor.memory_limiter.apps.input]
+          traces  = [otelcol.processor.memory_limiter.apps.input]
+        }
+      }
+
+      // Temporarily refuses data above 80 % of the memory limit: applications retry,
+      // the collector does not crash.
+      otelcol.processor.memory_limiter "apps" {
+        check_interval         = "1s"
+        limit_percentage       = 80
+        spike_limit_percentage = 20
+        output {
+          metrics = [otelcol.processor.k8sattributes.apps.input]
+          logs    = [otelcol.processor.k8sattributes.apps.input]
+          traces  = [otelcol.processor.k8sattributes.apps.input]
+        }
+      }
+
+      // Kubernetes context, found from the sending pod's address. No Deployment name: it would require
+      // read access to ReplicaSets, which the cluster's ClusterRole does not grant.
+      otelcol.processor.k8sattributes "apps" {
+        extract {
+          metadata = ["k8s.namespace.name", "k8s.pod.name", "k8s.node.name"]
+        }
+        output {
+          metrics = [otelcol.processor.transform.cluster.input]
+          logs    = [otelcol.processor.transform.cluster.input]
+          traces  = [otelcol.processor.transform.cluster.input]
+        }
+      }
+
+      // Cluster name (standard attribute k8s.cluster.name), like the cluster label of the other agents.
+      otelcol.processor.transform "cluster" {
+        error_mode = "ignore"
+        trace_statements {
+          context    = "resource"
+          statements = [string.format("set(attributes[\"k8s.cluster.name\"], \"%s\")", sys.env("CLUSTER_NAME"))]
+        }
+        metric_statements {
+          context    = "resource"
+          statements = [string.format("set(attributes[\"k8s.cluster.name\"], \"%s\")", sys.env("CLUSTER_NAME"))]
+        }
+        log_statements {
+          context    = "resource"
+          statements = [string.format("set(attributes[\"k8s.cluster.name\"], \"%s\")", sys.env("CLUSTER_NAME"))]
+        }
+        output {
+          metrics = [otelcol.processor.batch.apps.input]
+          logs    = [otelcol.processor.batch.apps.input]
+          traces  = [otelcol.processor.batch.apps.input]
+        }
+      }
+
+      otelcol.processor.batch "apps" {
+        output {
+          metrics = [otelcol.exporter.otlphttp.hub.input]
+          logs    = [otelcol.exporter.otlphttp.hub.input]
+          traces  = [otelcol.exporter.otlphttp.hub.input]
+        }
+      }
+
+      // ===== Sending to the hub, native OTLP. Tenant = username (set by Traefik). =====
+      // Traces: <endpoint>/v1/traces (Tempo). Logs and metrics: OTLP paths of Loki and Mimir.
+      // If the hub is unreachable: in-memory queue and retries (lost if the pod restarts).
+
+      otelcol.auth.basic "hub" {
+        username = sys.env("TELEMETRY_USER")
+        password = sys.env("TELEMETRY_PASSWORD")
+      }
+
+      otelcol.exporter.otlphttp "hub" {
+        client {
+          endpoint = "https://telemetry.devops.example.com"
+          auth     = otelcol.auth.basic.hub.handler
+        }
+        logs_endpoint    = "https://telemetry.devops.example.com/otlp/v1/logs"
+        metrics_endpoint = "https://telemetry.devops.example.com/otlp/v1/metrics"
+      }

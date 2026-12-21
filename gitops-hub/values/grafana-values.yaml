@@ -1,0 +1,240 @@
+# Grafana: everything as code (datasources, dashboards, alert rules), local database in an emptyDir.
+# Chart grafana-community/grafana (grafana/grafana is deprecated).
+# Whatever is created in the UI disappears when the pod restarts: export it to this repository to keep it. See docs/monitoring.md.
+
+# SQLite in an emptyDir: a single replica only.
+replicas: 1
+persistence:
+  enabled: false
+
+# No access to the Kubernetes API: no sidecar (dashboards mounted from ConfigMaps, see dashboardsConfigMaps),
+# hence neither Role nor ServiceAccount token. The sidecar's Role would grant read access to every Secret of the namespace
+# (see docs/monitoring.md).
+rbac:
+  create: false
+automountServiceAccountToken: false
+
+# Helm test pod, never run by ArgoCD.
+testFramework:
+  enabled: false
+
+# Local break-glass admin account (GitLab is not run by the team), Secret created by bootstrap-hub.
+# Without existingSecret, the chart generates a random password on every render: ArgoCD would change it on every sync.
+admin:
+  existingSecret: grafana-admin
+  userKey: admin-user
+  passwordKey: admin-password
+
+# GitLab OAuth client (GF_AUTH_GITLAB_CLIENT_ID, GF_AUTH_GITLAB_CLIENT_SECRET), Secret created by bootstrap-hub.
+envFromSecrets:
+  - name: grafana-gitlab-oauth
+
+grafana.ini:
+  server:
+    root_url: https://grafana.devops.example.com
+  # Nothing is sent to Grafana Labs, nor downloaded from the internet (egress closed by NetworkPolicy).
+  analytics:
+    reporting_enabled: false
+    check_for_updates: false
+    check_for_plugin_updates: false
+    feedback_links_enabled: false
+  news:
+    news_feed_enabled: false
+  plugins:
+    preinstall_disabled: true
+  auth:
+    # Login form kept for the break-glass admin account.
+    disable_login_form: false
+  auth.gitlab:
+    enabled: true
+    allow_sign_up: true
+    scopes: openid email profile
+    auth_url: https://gitlab.example.com/oauth/authorize
+    token_url: https://gitlab.example.com/oauth/token
+    api_url: https://gitlab.example.com/api/v4
+    # Same groups as the ArgoCD SSO (bootstrap-hub, templates/argocd-values.yaml.j2). Outside these groups: refused.
+    allowed_groups: platform-access/hub-viewers platform-access/hub-developers platform-access/hub-admins
+    role_attribute_path: contains(groups[*], 'platform-access/hub-admins') && 'Admin' || contains(groups[*], 'platform-access/hub-developers') && 'Editor' || 'Viewer'
+    role_attribute_strict: true
+
+# Mimir, Loki and Tempo datasources: one per tenant (one tenant per cluster), through the gateway for Mimir and Loki. The tenant goes in the X-Scope-OrgID header.
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: Mimir hub
+        uid: mimir-hub
+        type: prometheus
+        access: proxy
+        url: http://mimir-gateway.monitoring.svc.cluster.local/prometheus
+        isDefault: true
+        editable: false
+        jsonData:
+          httpHeaderName1: X-Scope-OrgID
+          prometheusType: Mimir
+          # Mimir ruler rules shown in Alerting (read-only: they are read from disk, see mimir-values.yaml).
+          manageAlerts: true
+          alertmanagerUid: mimir-alertmanager-hub
+        secureJsonData:
+          httpHeaderValue1: hub
+      - name: Mimir qual
+        uid: mimir-qual
+        type: prometheus
+        access: proxy
+        url: http://mimir-gateway.monitoring.svc.cluster.local/prometheus
+        editable: false
+        jsonData:
+          httpHeaderName1: X-Scope-OrgID
+          prometheusType: Mimir
+        secureJsonData:
+          httpHeaderValue1: qual
+      - name: Mimir prod
+        uid: mimir-prod
+        type: prometheus
+        access: proxy
+        url: http://mimir-gateway.monitoring.svc.cluster.local/prometheus
+        editable: false
+        jsonData:
+          httpHeaderName1: X-Scope-OrgID
+          prometheusType: Mimir
+        secureJsonData:
+          httpHeaderValue1: prod
+      # Mimir's Alertmanager: active alerts and silences of the hub tenant, in Alerting. Silences are kept there
+      # in S3 (bucket mimir-alertmanager), unlike Grafana's own (database in an emptyDir).
+      - name: Mimir Alertmanager hub
+        uid: mimir-alertmanager-hub
+        type: alertmanager
+        access: proxy
+        url: http://mimir-gateway.monitoring.svc.cluster.local
+        editable: false
+        jsonData:
+          implementation: mimir
+          handleGrafanaManagedAlerts: false
+          httpHeaderName1: X-Scope-OrgID
+        secureJsonData:
+          httpHeaderValue1: hub
+      # Loki: same principle, one datasource per tenant through loki-gateway.
+      - name: Loki hub
+        uid: loki-hub
+        type: loki
+        access: proxy
+        url: http://loki-gateway.monitoring.svc.cluster.local
+        editable: false
+        jsonData:
+          httpHeaderName1: X-Scope-OrgID
+        secureJsonData:
+          httpHeaderValue1: hub
+      - name: Loki qual
+        uid: loki-qual
+        type: loki
+        access: proxy
+        url: http://loki-gateway.monitoring.svc.cluster.local
+        editable: false
+        jsonData:
+          httpHeaderName1: X-Scope-OrgID
+        secureJsonData:
+          httpHeaderValue1: qual
+      - name: Loki prod
+        uid: loki-prod
+        type: loki
+        access: proxy
+        url: http://loki-gateway.monitoring.svc.cluster.local
+        editable: false
+        jsonData:
+          httpHeaderName1: X-Scope-OrgID
+        secureJsonData:
+          httpHeaderValue1: prod
+      # Tempo: no gateway in the monolithic chart, direct access to the Service.
+      # tracesToLogsV2: from a trace, opens the Loki logs of the same tenant containing its ID.
+      # Labels used (namespace) match what Alloy sets.
+      - name: Tempo hub
+        uid: tempo-hub
+        type: tempo
+        access: proxy
+        url: http://tempo.monitoring.svc.cluster.local:3200
+        editable: false
+        jsonData:
+          httpHeaderName1: X-Scope-OrgID
+          tracesToLogsV2: &tracesToLogs
+            datasourceUid: loki-hub
+            spanStartTimeShift: "-5m"
+            spanEndTimeShift: "5m"
+            filterByTraceID: true
+            tags:
+              - key: k8s.namespace.name
+                value: namespace
+        secureJsonData:
+          httpHeaderValue1: hub
+      - name: Tempo qual
+        uid: tempo-qual
+        type: tempo
+        access: proxy
+        url: http://tempo.monitoring.svc.cluster.local:3200
+        editable: false
+        jsonData:
+          httpHeaderName1: X-Scope-OrgID
+          tracesToLogsV2:
+            <<: *tracesToLogs
+            datasourceUid: loki-qual
+        secureJsonData:
+          httpHeaderValue1: qual
+      - name: Tempo prod
+        uid: tempo-prod
+        type: tempo
+        access: proxy
+        url: http://tempo.monitoring.svc.cluster.local:3200
+        editable: false
+        jsonData:
+          httpHeaderName1: X-Scope-OrgID
+          tracesToLogsV2:
+            <<: *tracesToLogs
+            datasourceUid: loki-prod
+        secureJsonData:
+          httpHeaderValue1: prod
+
+# Dashboards as code: one ConfigMap per Grafana folder, mounted in the pod (reloaded without restart when it changes).
+# New folder = one provider in dashboardProviders + one provider -> ConfigMap entry in dashboardsConfigMaps.
+# The ConfigMap must exist beforehand (or in the same commit): otherwise the pod does not start.
+# JSON files in monitoring-content/dashboards/<folder>/, turned into ConfigMaps by Kustomize (see docs/monitoring.md).
+dashboardProviders:
+  dashboardproviders.yaml:
+    apiVersion: 1
+    providers:
+      # "Hub" folder: ConfigMap grafana-dashboards-hub (monitoring-content/dashboards/hub/).
+      - name: hub
+        folder: Hub
+        type: file
+        # Dashboards come from Git: a change made in the UI cannot be saved.
+        allowUiUpdates: false
+        disableDeletion: true
+        options:
+          path: /var/lib/grafana/dashboards/hub
+      # Health of the monitoring stack itself (hand-written dashboard).
+      - name: stack
+        folder: Stack
+        type: file
+        allowUiUpdates: false
+        disableDeletion: true
+        options:
+          path: /var/lib/grafana/dashboards/stack
+      # Folders of the community dashboards, generated by monitoring-content/mixins/generate.sh.
+      - name: applications
+        folder: Applications
+        type: file
+        allowUiUpdates: false
+        disableDeletion: true
+        options:
+          path: /var/lib/grafana/dashboards/applications
+      - name: platform
+        folder: Platform
+        type: file
+        allowUiUpdates: false
+        disableDeletion: true
+        options:
+          path: /var/lib/grafana/dashboards/platform
+# Names must match the providers above. The ConfigMaps must exist: otherwise Grafana does not start.
+dashboardsConfigMaps:
+  hub: grafana-dashboards-hub
+  stack: grafana-dashboards-stack
+  applications: grafana-dashboards-applications
+  platform: grafana-dashboards-platform

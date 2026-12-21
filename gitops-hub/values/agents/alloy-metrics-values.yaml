@@ -1,0 +1,171 @@
+# alloy-metrics on the workload clusters (qual, prod): a single pod, collects metrics and Kubernetes events and sends
+# them to the hub. Shared configuration; cluster-specific values (name, credentials): values/agents/<cluster>.yaml.
+# Same collection logic as values/alloy-metrics-values.yaml (hub), without the "LGTM stack" part: a change to the
+# collection goes into both.
+# Differences with the hub: sent to https://telemetry.devops.example.com with authentication; no tenant header
+# (Traefik sets it from the username). See docs/monitoring.md, "Agents on the workload clusters".
+# Prerequisites set by the cluster administrators: ClusterRole monitoring-alloy bound to the alloy-metrics ServiceAccount,
+# and network access to the kubelets (port 10250). Without that access, kubelet and cadvisor fail, the rest works.
+
+rbac:
+  create: false
+crds:
+  create: false
+
+controller:
+  type: deployment
+  # Only one: two collectors would send every metric and every event twice.
+  replicas: 1
+  updateStrategy:
+    type: Recreate
+  volumes:
+    extra:
+      - name: data
+        emptyDir: {}
+
+alloy:
+  # Nothing is sent to Grafana Labs.
+  enableReporting: false
+  # Buffer of the metrics not yet accepted by the hub: survives a container restart, not a pod restart.
+  storagePath: /tmp/alloy
+  mounts:
+    extra:
+      - name: data
+        mountPath: /tmp/alloy
+  configMap:
+    content: |
+      logging {
+        level = "warn"
+      }
+
+      // ===== Sending to the hub. Tenant = username (set by Traefik), no header here. =====
+
+      prometheus.remote_write "hub" {
+        endpoint {
+          url = "https://telemetry.devops.example.com/api/v1/push"
+          basic_auth {
+            username = sys.env("TELEMETRY_USER")
+            password = sys.env("TELEMETRY_PASSWORD")
+          }
+        }
+        external_labels = { cluster = sys.env("CLUSTER_NAME") }
+      }
+
+      loki.write "hub" {
+        endpoint {
+          url = "https://telemetry.devops.example.com/loki/api/v1/push"
+          basic_auth {
+            username = sys.env("TELEMETRY_USER")
+            password = sys.env("TELEMETRY_PASSWORD")
+          }
+        }
+        external_labels = { cluster = sys.env("CLUSTER_NAME") }
+      }
+
+      // ===== Nodes: kubelet, containers (cAdvisor), system (the cluster's node-exporter) =====
+
+      discovery.kubernetes "nodes" {
+        role = "node"
+      }
+
+      // instance = node name, more readable than its address.
+      discovery.relabel "kubelet" {
+        targets = discovery.kubernetes.nodes.targets
+        rule {
+          source_labels = ["__meta_kubernetes_node_name"]
+          target_label  = "instance"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_node_name"]
+          target_label  = "node"
+        }
+      }
+
+      // Kubelets present a self-signed certificate: token authentication, without certificate verification.
+      prometheus.scrape "kubelet" {
+        targets           = discovery.relabel.kubelet.output
+        job_name          = "kubelet"
+        scheme            = "https"
+        metrics_path      = "/metrics"
+        scrape_interval   = "60s"
+        bearer_token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+        tls_config {
+          insecure_skip_verify = true
+        }
+        forward_to = [prometheus.remote_write.hub.receiver]
+      }
+
+      prometheus.scrape "cadvisor" {
+        targets           = discovery.relabel.kubelet.output
+        job_name          = "cadvisor"
+        scheme            = "https"
+        metrics_path      = "/metrics/cadvisor"
+        scrape_interval   = "60s"
+        bearer_token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+        tls_config {
+          insecure_skip_verify = true
+        }
+        forward_to = [prometheus.relabel.cadvisor.receiver]
+      }
+
+      // High-cardinality, low-value metrics.
+      prometheus.relabel "cadvisor" {
+        rule {
+          source_labels = ["__name__"]
+          regex         = "container_(tasks_state|memory_failures_total|blkio_device_usage_total|threads_max|ulimits_soft|last_seen)"
+          action        = "drop"
+        }
+        forward_to = [prometheus.remote_write.hub.receiver]
+      }
+
+      // node-exporter listens on each node's address, port 9100.
+      discovery.relabel "node_exporter" {
+        targets = discovery.relabel.kubelet.output
+        rule {
+          source_labels = ["__address__"]
+          regex         = "(.+):\\d+"
+          replacement   = "$1:9100"
+          target_label  = "__address__"
+        }
+      }
+
+      prometheus.scrape "node_exporter" {
+        targets         = discovery.relabel.node_exporter.output
+        job_name        = "node-exporter"
+        scrape_interval = "60s"
+        forward_to      = [prometheus.remote_write.hub.receiver]
+      }
+
+      // ===== Kubernetes objects: the cluster's kube-state-metrics =====
+      // honor_labels: namespace, pod... describe the object, not kube-state-metrics itself.
+
+      prometheus.scrape "kube_state_metrics" {
+        targets = [{
+          "__address__" = "kube-state-metrics.infra-monitoring.svc.cluster.local:8080",
+        }]
+        job_name        = "kube-state-metrics"
+        honor_labels    = true
+        scrape_interval = "60s"
+        forward_to      = [prometheus.remote_write.hub.receiver]
+      }
+
+      // ===== Kubernetes events, sent as logs =====
+
+      loki.source.kubernetes_events "events" {
+        job_name   = "kubernetes-events"
+        log_format = "logfmt"
+        forward_to = [loki.process.events.receiver]
+      }
+
+      loki.process "events" {
+        forward_to = [loki.write.hub.receiver]
+
+        // Namespaces of the cluster administrators: same exclusion as for the logs.
+        stage.match {
+          selector = "{namespace=~\"infra-.*\"}"
+          action   = "drop"
+        }
+        stage.label_drop {
+          values = ["instance"]
+        }
+      }

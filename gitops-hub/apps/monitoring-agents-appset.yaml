@@ -1,0 +1,58 @@
+# Telemetry agents (Alloy) on the workload clusters: one Application per cluster and per component, deployed from the hub.
+# UI filter: label stack=monitoring (like hub-monitoring). See docs/monitoring.md, "Agents on the workload clusters".
+# Adding a cluster: its elements here, a values/agents/<cluster>.yaml file, and its destination in
+# bootstrap/appproject-monitoring-agents.yaml.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: monitoring-agents
+  namespace: argocd
+spec:
+  generators:
+    # Matrix: every cluster x every component.
+    - matrix:
+        generators:
+          - list:
+              elements:
+                - cluster: qual
+                  server: https://192.0.2.10:6443
+                - cluster: prod
+                  server: https://192.0.2.20:6443
+          - list:
+              elements:
+                - component: alloy-logs
+                - component: alloy-metrics
+                # OTLP collector: receives the applications' telemetry (logs, traces, metrics).
+                - component: alloy-otlp
+  template:
+    metadata:
+      name: "{{component}}-{{cluster}}"
+      namespace: argocd
+      labels:
+        stack: monitoring
+        cluster: "{{cluster}}"
+    spec:
+      project: monitoring-agents
+      sources:
+        - repoURL: https://grafana.github.io/helm-charts
+          chart: alloy
+          targetRevision: "1.16.1"
+          helm:
+            # Release name = name of the ServiceAccounts (alloy-logs, alloy-metrics), to which the cluster administrators bound
+            # the monitoring-alloy ClusterRole. Another name would leave Alloy without read rights.
+            # alloy-otlp creates no ServiceAccount: it reuses alloy-metrics' (values/agents/alloy-otlp-values.yaml).
+            releaseName: "{{component}}"
+            valueFiles:
+              # Configuration shared by every cluster, then the cluster's own values.
+              - $values/values/agents/{{component}}-values.yaml
+              - $values/values/agents/{{cluster}}.yaml
+        - repoURL: https://gitlab.example.com/platform/gitops/gitops-hub.git
+          targetRevision: main
+          ref: values
+      destination:
+        server: "{{server}}"
+        namespace: monitoring
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true

@@ -1,0 +1,12 @@
+# Archives built by ansible-galaxy collection build
+*.tar.gz
+
+# Ansible
+*.retry
+.ansible/
+
+# OS / editors
+.DS_Store
+.vscode/
+.idea/
+*.swp

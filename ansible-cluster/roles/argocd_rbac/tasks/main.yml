@@ -1,0 +1,62 @@
+---
+- name: Create the ServiceAccount
+  kubernetes.core.k8s:
+    context: "{{ argocd_rbac_context }}"
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: "{{ argocd_rbac_service_account }}"
+        namespace: "{{ argocd_rbac_sa_namespace }}"
+
+- name: Create the Role in each namespace
+  # Namespaced Role, not ClusterRole: the target clusters do not let us create cluster-scoped resources.
+  kubernetes.core.k8s:
+    context: "{{ argocd_rbac_context }}"
+    state: present
+    definition:
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: Role
+      metadata:
+        name: "{{ argocd_rbac_role }}"
+        namespace: "{{ item }}"
+      rules: "{{ argocd_rbac_role_rules }}"
+  loop: "{{ argocd_rbac_namespaces }}"
+
+- name: Bind the ServiceAccount to the Role in each namespace
+  kubernetes.core.k8s:
+    context: "{{ argocd_rbac_context }}"
+    state: present
+    definition:
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata:
+        name: "{{ argocd_rbac_role_binding }}"
+        namespace: "{{ item }}"
+      subjects:
+        - kind: ServiceAccount
+          name: "{{ argocd_rbac_service_account }}"
+          namespace: "{{ argocd_rbac_sa_namespace }}"
+      roleRef:
+        kind: Role
+        name: "{{ argocd_rbac_role }}"
+        apiGroup: rbac.authorization.k8s.io
+  loop: "{{ argocd_rbac_namespaces }}"
+
+- name: Create the long-lived token of the ServiceAccount
+  # Secret of type service-account-token: non-expiring token, used by ArgoCD to reach the cluster.
+  # no_log: once Kubernetes has filled the Secret, the module output and the diff contain the token.
+  kubernetes.core.k8s:
+    context: "{{ argocd_rbac_context }}"
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: "{{ argocd_rbac_token_secret }}"
+        namespace: "{{ argocd_rbac_sa_namespace }}"
+        annotations:
+          kubernetes.io/service-account.name: "{{ argocd_rbac_service_account }}"
+      type: kubernetes.io/service-account-token
+  no_log: true

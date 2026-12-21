@@ -1,0 +1,101 @@
+---
+# Denies any ingress traffic not explicitly allowed, whole flagsmith namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: flagsmith
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+# API: from Traefik (UI in the browser + the applications' SDKs through the IngressRoute) and from the frontend of the same namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-flagsmith-api
+  namespace: flagsmith
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: frontend
+      ports:
+        - port: 8000
+          protocol: TCP
+---
+# Frontend (UI): from Traefik only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-flagsmith-frontend
+  namespace: flagsmith
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: frontend
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+      ports:
+        - port: 8080
+          protocol: TCP
+---
+# ACME solver (cert-manager): ephemeral pod, targeted by the label cert-manager sets on it, from Traefik only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-flagsmith-acme-solver
+  namespace: flagsmith
+spec:
+  podSelector:
+    matchLabels:
+      acme.cert-manager.io/http01-solver: "true"
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+      ports:
+        - port: 8089
+          protocol: TCP
+---
+# Postgres: only the Flagsmith API and the backup job (manifests/backups/), never outside the namespace nor another pod.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-flagsmith-postgresql
+  namespace: flagsmith
+spec:
+  podSelector:
+    matchLabels:
+      app: flagsmith-postgresql
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: api
+        - podSelector:
+            matchLabels:
+              app: flagsmith-pgdump
+      ports:
+        - port: 5432
+          protocol: TCP

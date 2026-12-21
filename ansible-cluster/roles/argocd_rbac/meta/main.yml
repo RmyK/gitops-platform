@@ -1,0 +1,6 @@
+---
+galaxy_info:
+  author: Platform team
+  description: ArgoCD ServiceAccount, its long-lived token, a Role and a RoleBinding per namespace.
+  min_ansible_version: "2.15"
+dependencies: []

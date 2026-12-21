@@ -1,0 +1,68 @@
+---
+# Kubectl context pointing to the DevOps hub cluster. kubectl config get-contexts to find it (or kubectx).
+devops_cluster_context: "devops"
+
+# Namespaces of the DevOps hub. templates/hub-deployer-rbac.yaml.j2 loops over them to create one RoleBinding per namespace.
+devops_namespaces:
+  - name: argocd
+  - name: openbao           # OpenBao, CI/CD secrets only, not the application secrets
+  - name: sonarqube
+    labels:
+      # Scoped to this namespace: required by the chart's init-sysctl init container (see docs/sonarqube-bootstrap.md).
+      pod-security.kubernetes.io/enforce: privileged
+  - name: monitoring        # LGTM stack
+    labels:
+      # Required by alloy-logs, which reads the logs from the nodes' disks (hostPath mounts).
+      pod-security.kubernetes.io/enforce: privileged
+  - name: gitlab-runners
+  - name: flagsmith         # no Pod Security label: baseline is enough (see gitops-hub/docs/flagsmith.md)
+
+# GitLab instance (SSO) and container registry.
+gitlab_url: "https://gitlab.example.com"
+registry_host: "registry.example.com"
+
+# Traefik ingress class: without the annotation, Traefik ignores the IngressRoute.
+traefik_ingress_class: "traefik"
+
+# ArgoCD
+argocd_helm_repo_url: "https://argoproj.github.io/argo-helm"
+argocd_chart_name: "argo-cd"
+# Always pin an exact version (never "latest") to stay reproducible.
+argocd_chart_version: "10.3.0"
+argocd_image_updater_chart_version: "1.3.1"
+
+# ArgoCD UI exposure (ip-allowlist middleware shared in the "routes" namespace, TLS through an existing Secret).
+argocd_ingress_host: "argocd.devops.example.com"
+# Name of the TLS Secret: Traefik switches to it as soon as it appears, no need to reapply the IngressRoute.
+argocd_tls_secret_name: "argocd-secret-tls"
+
+# Identity of the commits made by Image Updater in gitops-apps.
+image_updater_git_user: "argocd-image-updater"
+image_updater_git_email: "argocd-image-updater@example.com"
+
+# OpenBao: name of the ServiceAccount created by the Helm chart. Check it once OpenBao is deployed (kubectl get sa -n openbao).
+# No task reads this variable: the ClusterRoleBinding that takes this ServiceAccount as subject (openbao-server-binding) is created
+# by the chart, this repository only grants the scoped bind in hub-cluster-access. It is a written reference for reviewing the RBAC
+# and for manual operations: changing it here changes nothing the playbook applies.
+openbao_service_account_name: "openbao"
+
+# Namespaces managed by ArgoCD on the qual workload cluster.
+# Must stay aligned with cluster_namespaces in bootstrap-cluster (inventories/qual), which creates the matching Role and RoleBinding.
+# After a change: config-playbook.yaml --tags clusters.
+qual_namespaces:
+  - dev-shop
+  - rec-shop-blue
+  - rec-shop-green
+  - monitoring          # telemetry agents (Alloy)
+
+# Namespaces managed by ArgoCD on the prod workload cluster (bootstrap-cluster, inventories/prod).
+prod_namespaces:
+  - prod-shop-blue
+  - prod-shop-green
+  - monitoring
+
+# Workload clusters allowed to send telemetry to the hub: one user (= tenant) each in the telemetry-auth Secret,
+# whose password is telemetry_<cluster>_password in group_vars/monitoring-secret.yaml.
+telemetry_clusters:
+  - qual
+  - prod

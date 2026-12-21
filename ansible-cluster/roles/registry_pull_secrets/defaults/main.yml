@@ -1,0 +1,4 @@
+---
+# Identical on every cluster: the helm-microservice chart references this name in imagePullSecrets.
+registry_pull_secrets_secret_name: gitlab-registry-creds
+registry_pull_secrets_server: registry.example.com

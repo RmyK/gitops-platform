@@ -1,0 +1,54 @@
+---
+# Denies any ingress traffic to OpenBao not explicitly allowed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: openbao
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+# Only gitlab-runners (JWT auth for the CI/CD secrets), argocd and the Traefik namespace (human UI access through the IngressRoute) can reach OpenBao.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-openbao-clients
+  namespace: openbao
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gitlab-runners
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: argocd
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+      ports:
+        - port: 8200
+          protocol: TCP
+    # Port of the ACME solver (cert-manager), ephemeral pod created in this namespace while issuing/renewing the TLS certificate. Traefik must reach it to route the HTTP-01 challenge. From Traefik only, never gitlab-runners/argocd, which have nothing to do with this flow.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+      ports:
+        - port: 8089
+          protocol: TCP
+    - from:
+        - podSelector: {}
+      ports:
+        - port: 8200
+          protocol: TCP
+    - from:
+        - podSelector: {}
+      ports:
+        - port: 8201
+          protocol: TCP

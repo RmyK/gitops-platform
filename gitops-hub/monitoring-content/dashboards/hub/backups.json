@@ -1,0 +1,164 @@
+{
+  "uid": "hub-backups",
+  "title": "Hub backups",
+  "description": "Backup CronJobs of the hub (manifests/backups/). Related alerts: monitoring-content/rules/mimir/hub/backups.yaml.",
+  "tags": ["hub", "backups"],
+  "timezone": "browser",
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "5m",
+  "schemaVersion": 39,
+  "time": { "from": "now-7d", "to": "now" },
+  "templating": { "list": [] },
+  "annotations": { "list": [] },
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Backup status",
+      "description": "Red: no success for more than 26 h, a job failed within the last 26 h, or CronJob suspended.",
+      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "mimir-hub" },
+      "targets": [
+        {
+          "refId": "success",
+          "datasource": { "type": "prometheus", "uid": "mimir-hub" },
+          "expr": "time() - max by (namespace, cronjob) (kube_cronjob_status_last_successful_time{job=\"kube-state-metrics\", cronjob=~\"openbao-snapshot|sonarqube-pgdump|flagsmith-pgdump\"})",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "lastrun",
+          "datasource": { "type": "prometheus", "uid": "mimir-hub" },
+          "expr": "time() - max by (namespace, cronjob) (kube_cronjob_status_last_schedule_time{job=\"kube-state-metrics\", cronjob=~\"openbao-snapshot|sonarqube-pgdump|flagsmith-pgdump\"})",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "failures",
+          "datasource": { "type": "prometheus", "uid": "mimir-hub" },
+          "expr": "label_replace(count by (namespace, owner_name) (kube_job_owner{job=\"kube-state-metrics\", owner_kind=\"CronJob\", owner_name=~\"openbao-snapshot|sonarqube-pgdump|flagsmith-pgdump\"} and on (namespace, job_name) (kube_job_status_failed > 0) and on (namespace, job_name) (time() - kube_job_created < 26 * 3600)) or (max by (namespace, owner_name) (kube_job_owner{job=\"kube-state-metrics\", owner_kind=\"CronJob\", owner_name=~\"openbao-snapshot|sonarqube-pgdump|flagsmith-pgdump\"}) * 0), \"cronjob\", \"$1\", \"owner_name\", \"(.*)\")",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "suspended",
+          "datasource": { "type": "prometheus", "uid": "mimir-hub" },
+          "expr": "max by (namespace, cronjob) (kube_cronjob_spec_suspend{job=\"kube-state-metrics\", cronjob=~\"openbao-snapshot|sonarqube-pgdump|flagsmith-pgdump\"})",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        { "id": "merge", "options": {} },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": { "Time": true, "owner_name": true },
+            "indexByName": { "namespace": 0, "cronjob": 1, "Value #success": 2, "Value #lastrun": 3, "Value #failures": 4, "Value #suspended": 5 },
+            "renameByName": {
+              "namespace": "Namespace",
+              "cronjob": "CronJob",
+              "Value #success": "Last success",
+              "Value #lastrun": "Last run",
+              "Value #failures": "Failed jobs (26 h)",
+              "Value #suspended": "Suspended"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "custom": { "align": "auto", "cellOptions": { "type": "auto" } } },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Last success" },
+            "properties": [
+              { "id": "unit", "value": "s" },
+              { "id": "decimals", "value": 1 },
+              { "id": "custom.cellOptions", "value": { "type": "color-background", "mode": "basic" } },
+              { "id": "thresholds", "value": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 93600 } ] } }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Last run" },
+            "properties": [ { "id": "unit", "value": "s" }, { "id": "decimals", "value": 1 } ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Failed jobs (26 h)" },
+            "properties": [
+              { "id": "custom.cellOptions", "value": { "type": "color-background", "mode": "basic" } },
+              { "id": "thresholds", "value": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 1 } ] } }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Suspended" },
+            "properties": [
+              { "id": "mappings", "value": [ { "type": "value", "options": { "0": { "text": "no", "index": 0 }, "1": { "text": "yes", "index": 1 } } } ] },
+              { "id": "custom.cellOptions", "value": { "type": "color-background", "mode": "basic" } },
+              { "id": "thresholds", "value": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 1 } ] } }
+            ]
+          }
+        ]
+      },
+      "options": { "showHeader": true, "cellHeight": "sm", "footer": { "show": false, "reducer": ["sum"], "fields": "" } }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Age of the last success",
+      "description": "Goes back to zero on every success. The red line marks the alert threshold (26 h).",
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 7 },
+      "datasource": { "type": "prometheus", "uid": "mimir-hub" },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "mimir-hub" },
+          "expr": "time() - max by (namespace, cronjob) (kube_cronjob_status_last_successful_time{job=\"kube-state-metrics\", cronjob=~\"openbao-snapshot|sonarqube-pgdump|flagsmith-pgdump\"})",
+          "legendFormat": "{{cronjob}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 0, "showPoints": "never", "thresholdsStyle": { "mode": "line" } },
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "transparent", "value": null }, { "color": "red", "value": 93600 } ] }
+        },
+        "overrides": []
+      },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "none" } }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Failed backup jobs",
+      "description": "Number of failed jobs still in the CronJob history (failedJobsHistoryLimit), whatever their age.",
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 7 },
+      "datasource": { "type": "prometheus", "uid": "mimir-hub" },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "mimir-hub" },
+          "expr": "count by (owner_name) (kube_job_owner{job=\"kube-state-metrics\", owner_kind=\"CronJob\", owner_name=~\"openbao-snapshot|sonarqube-pgdump|flagsmith-pgdump\"} and on (namespace, job_name) (kube_job_status_failed > 0)) or (max by (owner_name) (kube_job_owner{job=\"kube-state-metrics\", owner_kind=\"CronJob\", owner_name=~\"openbao-snapshot|sonarqube-pgdump|flagsmith-pgdump\"}) * 0)",
+          "legendFormat": "{{owner_name}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "decimals": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "showPoints": "never", "lineInterpolation": "stepAfter" }
+        },
+        "overrides": []
+      },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "none" } }
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+# Only issued once telemetry.devops.example.com resolves to the cluster's ingress (DNS record requested from the network team).
+# Until then, the certificate stays pending (ArgoCD: Progressing), with no effect on anything else.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: telemetry-secret-tls
+  namespace: monitoring
+spec:
+  secretName: telemetry-secret-tls
+  dnsNames:
+    - telemetry.devops.example.com
+  issuerRef:
+    name: letsencrypt-dev
+    kind: ClusterIssuer

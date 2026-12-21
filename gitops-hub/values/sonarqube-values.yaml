@@ -1,0 +1,57 @@
+initSysctl:
+  enabled: true
+
+community:
+  enabled: true
+
+monitoringPasscodeSecretName: "sonarqube-monitoring-passcode"
+monitoringPasscodeSecretKey: "passcode"
+
+jdbcOverwrite:
+  enabled: true
+  jdbcUrl: "jdbc:postgresql://sonarqube-postgresql:5432/sonarqube"
+  jdbcUsername: "sonarqube"
+  jdbcSecretName: "sonarqube-postgresql-password"
+  jdbcSecretPasswordKey: "password"
+
+# Elasticsearch indexes and caches, rebuilt from the database: nothing irreplaceable (a few hundred MB).
+# Changing storageClass requires deleting the PVC before the sync (immutable field), see docs/sonarqube.md.
+# Growing: raise size and push, ArgoCD grows the PVC (allowVolumeExpansion on the StorageClass).
+persistence:
+  enabled: true
+  storageClass: nfs-backup
+  size: 5Gi
+
+plugins:
+  install:
+    - https://github.com/mc1arke/sonarqube-community-branch-plugin/releases/download/26.4.0/sonarqube-community-branch-plugin-26.4.0.jar
+
+sonarProperties:
+  sonar.web.javaAdditionalOpts: "-javaagent:/opt/sonarqube/extensions/plugins/sonarqube-community-branch-plugin-26.4.0.jar=web"
+  sonar.ce.javaAdditionalOpts: "-javaagent:/opt/sonarqube/extensions/plugins/sonarqube-community-branch-plugin-26.4.0.jar=ce"
+
+extraVolumes:
+  - name: webapp
+    emptyDir:
+      sizeLimit: 50Mi
+
+extraVolumeMounts:
+  - name: webapp
+    mountPath: /opt/sonarqube/web
+
+extraInitContainers:
+  - name: download-webapp
+    image: alpine:3.20
+    volumeMounts:
+      - name: webapp
+        mountPath: /web
+    command:
+      - sh
+      - -c
+      - >
+        apk add --no-cache curl unzip &&
+        curl -fL -o /tmp/sonarqube-webapp.zip https://github.com/mc1arke/sonarqube-community-branch-plugin/releases/download/26.4.0/sonarqube-webapp.zip &&
+        unzip -o /tmp/sonarqube-webapp.zip -d /web &&
+        chmod -R 755 /web &&
+        chown -R 1000:0 /web &&
+        rm -f /tmp/sonarqube-webapp.zip

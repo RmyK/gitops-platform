@@ -1,0 +1,92 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: openbao-snapshot
+  namespace: openbao
+spec:
+  schedule: "0 2 * * *"
+  concurrencyPolicy: Forbid
+  # 3 failures kept (pods included, to read the logs): with 1, each failure erased the trace of the previous one
+  failedJobsHistoryLimit: 3
+  successfulJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app: openbao-snapshot
+        spec:
+          # Never rather than OnFailure: each attempt gets its own pod, kept with its logs
+          restartPolicy: Never
+          # Kubernetes auth: OpenBao reviews this ServiceAccount (role openbao-snapshot), no token stored in a Secret
+          serviceAccountName: openbao-snapshot
+          automountServiceAccountToken: false
+          # Pod Security "restricted" level. UID/GID of the image's openbao user (id in the pod: 100/1000).
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 100
+            runAsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: snapshot
+              image: openbao/openbao:2.6.1
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              command:
+                - sh
+                - -c
+                # 1. Login: the ServiceAccount token (audience "openbao") exchanged for a 5-minute OpenBao token.
+                #    Assignment then export on two lines: "export X=$(...)" would hide a login failure despite set -e.
+                # 2. Snapshot written as .tmp then renamed: rotation only counts complete snapshots.
+                # 3. Rotation by count (last KEEP), never by age: a series of failures never makes the last good ones disappear.
+                - |
+                  set -eu
+                  BAO_TOKEN=$(bao write -field=token auth/kubernetes/login role=openbao-snapshot jwt=@/var/run/secrets/openbao/token)
+                  export BAO_TOKEN
+                  cd /snapshots
+                  rm -f openbao-*.snap.tmp
+                  f="openbao-$(date +%Y%m%d-%H%M%S).snap"
+                  bao operator raft snapshot save "$f.tmp"
+                  [ -s "$f.tmp" ] || { echo "empty snapshot" >&2; exit 1; }
+                  mv "$f.tmp" "$f"
+                  echo "OK: $f ($(du -h "$f" | cut -f1))"
+                  ls -1 openbao-*.snap | sort -r | tail -n +$((KEEP + 1)) | while read -r old; do
+                    rm -f "$old" && echo "deleted: $old"
+                  done
+              env:
+                - name: KEEP
+                  value: "14"
+                - name: BAO_ADDR
+                  value: "http://openbao-active.openbao.svc.cluster.local:8200"
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi
+              volumeMounts:
+                - name: snapshots
+                  mountPath: /snapshots
+                - name: openbao-token
+                  mountPath: /var/run/secrets/openbao
+                  readOnly: true
+          volumes:
+            - name: snapshots
+              persistentVolumeClaim:
+                claimName: openbao-snapshots
+            # ServiceAccount token issued for the "openbao" audience only (audience parameter of the role):
+            # refused by the Kubernetes API, and a token meant for another service is refused by OpenBao.
+            - name: openbao-token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      path: token
+                      audience: openbao
+                      # Minimum accepted by Kubernetes; the pod only lives a few seconds
+                      expirationSeconds: 600

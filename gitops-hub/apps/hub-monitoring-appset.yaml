@@ -1,0 +1,72 @@
+# LGTM monitoring stack (Mimir, Grafana, Loki, Tempo, Alloy), separate from hub-charts to follow these deployments on their own in ArgoCD.
+# UI filter: label stack=monitoring. See docs/monitoring.md.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: hub-monitoring
+  namespace: argocd
+spec:
+  generators:
+    - list:
+        elements:
+          - name: mimir
+            chartRepoURL: https://grafana.github.io/helm-charts
+            chart: mimir-distributed
+            # Values checked by rendering against this version: check again on every bump (see docs/monitoring.md)
+            chartVersion: "6.2.3"
+            valuesFile: values/mimir-values.yaml
+          - name: grafana
+            # grafana/grafana is deprecated: grafana-community is its successor.
+            chartRepoURL: https://grafana-community.github.io/helm-charts
+            chart: grafana
+            chartVersion: "14.7.1"
+            valuesFile: values/grafana-values.yaml
+          - name: loki
+            # grafana/loki now targets Grafana Enterprise Logs: the open source version lives in grafana-community.
+            chartRepoURL: https://grafana-community.github.io/helm-charts
+            chart: loki
+            chartVersion: "21.6.6"
+            valuesFile: values/loki-values.yaml
+          - name: tempo
+            # Monolithic chart, not tempo-distributed: with Tempo 3, the latter requires Kafka (see docs/monitoring.md).
+            chartRepoURL: https://grafana-community.github.io/helm-charts
+            chart: tempo
+            chartVersion: "3.2.1"
+            valuesFile: values/tempo-values.yaml
+          # Alloy as two deployments of the same chart. Plain chart rather than k8s-monitoring, which installs an operator
+          # and a CRD (see docs/monitoring.md). ClusterRole and namespace label: bootstrap-hub.
+          - name: alloy-logs
+            chartRepoURL: https://grafana.github.io/helm-charts
+            chart: alloy
+            chartVersion: "1.16.1"
+            valuesFile: values/alloy-logs-values.yaml
+          - name: alloy-metrics
+            chartRepoURL: https://grafana.github.io/helm-charts
+            chart: alloy
+            chartVersion: "1.16.1"
+            valuesFile: values/alloy-metrics-values.yaml
+  template:
+    metadata:
+      name: "{{name}}"
+      namespace: argocd
+      labels:
+        stack: monitoring
+    spec:
+      project: hub
+      sources:
+        - repoURL: "{{chartRepoURL}}"
+          chart: "{{chart}}"
+          targetRevision: "{{chartVersion}}"
+          helm:
+            valueFiles:
+              - $values/{{valuesFile}}
+        - repoURL: https://gitlab.example.com/platform/gitops/gitops-hub.git
+          targetRevision: main
+          ref: values
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: monitoring
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true

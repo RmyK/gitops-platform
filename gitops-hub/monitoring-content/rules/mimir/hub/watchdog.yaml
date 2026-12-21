@@ -1,0 +1,13 @@
+# Always firing, by construction. If it disappears, the alerting chain itself is broken (ruler, Alertmanager...).
+# Meant for an external dead man's switch: it worries when it stops receiving this alert.
+groups:
+  - name: watchdog
+    rules:
+      - alert: Watchdog
+        expr: vector(1)
+        labels:
+          severity: none
+          domain: collection
+        annotations:
+          summary: "Watchdog: the alerting chain works"
+          description: "Always firing, this is normal. Its absence means the Mimir ruler or Alertmanager is down."

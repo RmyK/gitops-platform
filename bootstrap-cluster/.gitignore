@@ -1,0 +1,16 @@
+# Uncommitted secrets (see the .example files)
+inventories/*/secrets/*.yaml
+*.kubeconfig
+kubeconfig
+
+# Ansible
+collections/
+.ansible/
+*.retry
+.vault_pass
+
+# OS / editors
+.DS_Store
+.vscode/
+.idea/
+*.swp

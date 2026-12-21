@@ -1,0 +1,13 @@
+spec:
+  inputs: {}
+---
+
+dotnet-sonar:
+  # The to-be-continuous job excludes itself when SONAR_TOKEN is empty. But that token comes from
+  # the dotenv artifact of fetch-secrets (OpenBao), and rules are evaluated when the pipeline is
+  # created, before the job has run: the variable does not exist yet and the job would always be
+  # excluded. So only SONAR_HOST_URL is tested.
+  rules:
+    - if: '$SONAR_HOST_URL == null || $SONAR_HOST_URL == ""'
+      when: never
+    - !reference [.test-policy, rules]

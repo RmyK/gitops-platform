@@ -1,0 +1,2 @@
+# Shell scripts: always LF, otherwise bash fails on carriage returns (core.autocrlf=true on Windows)
+*.sh text eol=lf

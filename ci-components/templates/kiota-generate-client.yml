@@ -1,0 +1,38 @@
+spec:
+  inputs:
+    stage:
+      default: build
+    image:
+      default: mcr.microsoft.com/dotnet/sdk:10.0
+    build_target:
+      default: GenerateApiClient
+    commit_message:
+      default: "chore: regenerate Kiota client"
+    git_user_name:
+      default: "$GIT_AUTHOR"
+    git_user_email:
+      default: "$GIT_AUTHOR_EMAIL"
+---
+kiota-generate-client:
+  stage: $[[ inputs.stage ]]
+  image: $[[ inputs.image ]]
+  rules:
+    # The commit pushed by this job triggers a new pipeline: that one must not regenerate again.
+    - if: '$CI_COMMIT_TITLE == "$[[ inputs.commit_message ]]"'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  script:
+    - dotnet nuget add source "$NUGET_SOURCE_URL" --name gitlab --username gitlab-ci-token --password "$CI_JOB_TOKEN" --store-password-in-clear-text
+    - dotnet tool restore
+    - dotnet build -t:$[[ inputs.build_target ]]
+    - |
+      if [ -n "$(git status --porcelain)" ]; then
+        git config user.name "$[[ inputs.git_user_name ]]"
+        git config user.email "$[[ inputs.git_user_email ]]"
+        git remote set-url origin "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"
+        git add .
+        git commit -m "$[[ inputs.commit_message ]]"
+        git push origin HEAD:"$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME"
+      else
+        echo "No change detected in the generated client"
+      fi

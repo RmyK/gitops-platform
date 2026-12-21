@@ -1,0 +1,33 @@
+# Read rights of Alloy (alloy-logs and alloy-metrics, deployed by gitops-hub in monitoring).
+# Here and not through GitOps: a ClusterRole is cluster-scoped, which ArgoCD is deliberately not allowed to create (see docs/rbac-design.md).
+# Read-only, no access to Secrets nor ConfigMaps. Logs are read from the nodes' disks, hence no pods/log.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: monitoring-alloy
+rules:
+  # Discovery of pods and nodes, Kubernetes events.
+  - apiGroups: [""]
+    resources: ["pods", "nodes", "events"]
+    verbs: ["get", "list", "watch"]
+  # Kubelet metrics (/metrics and /metrics/cadvisor). Never nodes/proxy, which would allow running commands in pods.
+  - apiGroups: [""]
+    resources: ["nodes/metrics"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: monitoring-alloy
+subjects:
+  # Names of the ServiceAccounts created by the Alloy chart: those of the ArgoCD Applications (apps/hub-monitoring-appset.yaml).
+  - kind: ServiceAccount
+    name: alloy-logs
+    namespace: monitoring
+  - kind: ServiceAccount
+    name: alloy-metrics
+    namespace: monitoring
+roleRef:
+  kind: ClusterRole
+  name: monitoring-alloy
+  apiGroup: rbac.authorization.k8s.io

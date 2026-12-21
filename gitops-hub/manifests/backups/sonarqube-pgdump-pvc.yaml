@@ -1,0 +1,15 @@
+# 3 dumps + 1 being written. Size to review after the first dump (job log: "OK: <file> (<size>)").
+# reclaimPolicy: Delete on this class: switch the PV to Retain after the first sync (scripts/retain-nfs-pvs.sh)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sonarqube-pgdump
+  namespace: sonarqube
+spec:
+  accessModes:
+    # Like openbao-snapshots: a restore pod can mount the volume on any node
+    - ReadWriteMany
+  storageClassName: nfs-backup
+  resources:
+    requests:
+      storage: 10Gi

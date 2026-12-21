@@ -1,0 +1,26 @@
+# Secrets in clear text: never committed (see the *.yaml.example templates in group_vars/)
+*secret*.yaml
+*secret*.yml
+*.key
+*.pem
+.env
+
+# Ansible
+*.retry
+.ansible/
+.vault_pass
+collections/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*~

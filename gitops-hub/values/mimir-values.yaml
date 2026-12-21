@@ -1,0 +1,159 @@
+# Mimir, classic architecture (neither ingest storage nor Kafka), without persistent volume (emptyDir):
+# all durable state is in S3. See docs/monitoring.md.
+
+global:
+  # The hub's DNS Service is called coredns, not kube-dns (the chart's default): the nginx gateway uses it as resolver.
+  dnsService: coredns
+  # S3 credentials (BLOCKS_*, RULER_*, ALERTMANAGER_*), created by bootstrap-hub (config-playbook.yaml, tag monitoring).
+  # Read in the config through ${...}: the chart passes -config.expand-env=true to every component.
+  extraEnvFrom:
+    - secretRef:
+        name: mimir-s3
+
+mimir:
+  structuredConfig:
+    # Nothing is sent to Grafana Labs.
+    usage_stats:
+      enabled: false
+
+    # Classic architecture: direct write distributor -> ingesters over gRPC, no Kafka.
+    ingest_storage:
+      enabled: false
+
+    # Shared by the 3 stores below, which only set their bucket and credentials.
+    common:
+      storage:
+        backend: s3
+        s3:
+          endpoint: s3.example.com
+          region: us-east-1
+          bucket_lookup_type: path
+
+    blocks_storage:
+      s3:
+        bucket_name: mimir-blocks
+        access_key_id: ${BLOCKS_ACCESS_KEY_ID}
+        secret_access_key: ${BLOCKS_SECRET_ACCESS_KEY}
+      tsdb:
+        # emptyDir: a stopped ingester loses its disk. The head is therefore flushed to S3 on every clean stop,
+        # during the ingester's terminationGracePeriodSeconds (see below).
+        flush_blocks_on_shutdown: true
+      bucket_store:
+        # Goes with querier.query_store_after below: otherwise the store-gateway ignores blocks younger than 10 h.
+        ignore_blocks_within: 0s
+
+    querier:
+      # By default, Mimir only reads data older than 12 h from S3: it assumes the ingesters keep the most
+      # recent on their disk. With emptyDir that is false after a restart: the recent history would vanish from Grafana.
+      query_store_after: 0s
+
+    # Rules read from disk, from the monitoring-content ConfigMaps (one per tenant, mounted in /rules/<tenant>).
+    # They can therefore only be changed in Git: neither the ruler API nor the Grafana UI can change them.
+    # The mimir-ruler bucket (and its RULER_* credentials in mimir-s3) is no longer used.
+    ruler_storage:
+      backend: local
+      local:
+        directory: /rules
+
+    alertmanager_storage:
+      s3:
+        bucket_name: mimir-alertmanager
+        access_key_id: ${ALERTMANAGER_ACCESS_KEY_ID}
+        secret_access_key: ${ALERTMANAGER_SECRET_ACCESS_KEY}
+
+    ingester:
+      push_grpc_method_enabled: true
+      ring:
+        replication_factor: 3
+        # emptyDir: the tokens file does not survive a restart, so the ingester leaves the ring cleanly.
+        unregister_on_shutdown: true
+
+    store_gateway:
+      sharding_ring:
+        replication_factor: 1
+
+    alertmanager:
+      sharding_ring:
+        replication_factor: 1
+
+    limits:
+      # Starting retention, shared by every tenant (can be set per tenant, e.g. longer for prod).
+      compactor_blocks_retention_period: 30d
+      # In-memory series per tenant (Mimir default: 150,000). The hub alone already neared 125,000 after deployments
+      # (restarted pods create new series, counted for 2 to 3 h), and a workload cluster alone exceeds 150,000.
+      # Measured cost: about 0.3 GB per ingester for 125,000 series. Alert SeriesNearLimit at 85 %.
+      max_global_series_per_user: 500000
+
+# Disabled components
+minio:
+  enabled: false
+kafka:
+  enabled: false
+rollout_operator:
+  enabled: false
+
+ingester:
+  replicas: 3
+  persistentVolume:
+    enabled: false
+  zoneAwareReplication:
+    enabled: false
+  podDisruptionBudget:
+    maxUnavailable: 1
+  # The chart's value, written explicitly: it is the time left to flush the head to S3 on stop
+  # (flush_blocks_on_shutdown). Too short, and Kubernetes kills the ingester before the flush ends. Do not reduce without checking.
+  terminationGracePeriodSeconds: 1200
+  # Strictly one ingester per node (the Buildah nodes are tainted, the control plane too: 3 schedulable workers).
+  affinity:
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - labelSelector:
+            matchLabels:
+              app.kubernetes.io/component: ingester
+          topologyKey: kubernetes.io/hostname
+
+store_gateway:
+  replicas: 1
+  persistentVolume:
+    enabled: false
+  zoneAwareReplication:
+    enabled: false
+
+ruler:
+  # One volume per tenant: /rules/<tenant>/<file>, the file giving the rule "namespace".
+  # optional: the ruler starts even if monitoring-content is not synced yet (it then evaluates nothing).
+  extraVolumes:
+    - name: rules-hub
+      configMap:
+        name: mimir-rules-hub
+        optional: true
+    - name: rules-qual
+      configMap:
+        name: mimir-rules-qual
+        optional: true
+    - name: rules-prod
+      configMap:
+        name: mimir-rules-prod
+        optional: true
+  extraVolumeMounts:
+    - name: rules-hub
+      mountPath: /rules/hub
+      readOnly: true
+    - name: rules-qual
+      mountPath: /rules/qual
+      readOnly: true
+    - name: rules-prod
+      mountPath: /rules/prod
+      readOnly: true
+
+compactor:
+  replicas: 1
+  persistentVolume:
+    enabled: false
+
+alertmanager:
+  replicas: 1
+  persistentVolume:
+    enabled: false
+  zoneAwareReplication:
+    enabled: false

@@ -1,0 +1,122 @@
+# hub-cluster-access: everything that must be bound with a ClusterRoleBinding (cluster-wide by nature: a RoleBinding can
+# never grant it, whatever the referenced ClusterRole contains). Broad read for the ArgoCD cache (cluster-wide, otherwise
+# whack-a-mole on unexpected resource kinds). Writes deliberately reduced to 2 precise exceptions: ClusterRoleBinding itself,
+# and bind scoped to the system:auth-delegator role only (never cluster-admin nor any other).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: hub-cluster-access
+rules:
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterrolebindings"]
+    verbs: ["create", "update", "patch", "delete"]
+
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames: ["system:auth-delegator"]
+    verbs: ["bind"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: hub-cluster-access-binding
+subjects:
+  - kind: ServiceAccount
+    name: argocd-application-controller
+    namespace: argocd
+roleRef:
+  kind: ClusterRole
+  name: hub-cluster-access
+  apiGroup: rbac.authorization.k8s.io
+---
+# hub-deployer: namespaced writes only, never bound with a ClusterRoleBinding (see the per-namespace RoleBindings below).
+# A RoleBinding structurally can never grant rights on a cluster-scoped resource, even if the referenced ClusterRole lists
+# some: that is why ClusterRoleBinding/ClusterRole never appear here, only in hub-cluster-access.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: hub-deployer
+rules:
+  # One block per actual apiGroup, never several apiGroups mixed with several resources in the same block: RBAC computes a
+  # cartesian product, not a precise pairing (pitfall found on argocd-server, e.g. "configmaps.apps", which does not exist).
+  - apiGroups: [""]
+    resources:
+      - services
+      - configmaps
+      - secrets
+      - serviceaccounts
+      - persistentvolumeclaims
+      - pods
+      - pods/log
+      - pods/exec
+      - pods/attach
+      - events
+    verbs: ["create", "update", "patch", "delete"]
+
+  - apiGroups: ["apps"]
+    resources:
+      - deployments
+      - statefulsets
+      - daemonsets
+      - replicasets
+    verbs: ["create", "update", "patch", "delete"]
+
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["create", "update", "patch", "delete"]
+
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses", "networkpolicies"]
+    verbs: ["create", "update", "patch", "delete"]
+
+  # IngressRoute (Traefik CRD, distinct from the standard Ingress): needed to expose the hub UIs.
+  # Middleware: filters set by our own IngressRoutes (e.g. the monitoring telemetry entry point: dedicated IP filter and authentication).
+  # Never used to change the cluster administrators' ones (ip-allowlist in the routes namespace, outside the hub namespaces anyway).
+  - apiGroups: ["traefik.io"]
+    resources: ["ingressroutes", "middlewares"]
+    verbs: ["create", "update", "patch", "delete"]
+
+  # Certificate (cert-manager CRD): namespaced, no cluster-scope complication. The resulting TLS Secret is created and managed by cert-manager itself.
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificates"]
+    verbs: ["create", "update", "patch", "delete"]
+
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["create", "update", "patch", "delete"]
+
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["create", "update", "patch", "delete"]
+
+  # Namespaced RBAC: charts often create their own Role/RoleBinding (e.g. the gitlab-runner chart).
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles", "rolebindings"]
+    verbs: ["create", "update", "patch", "delete"]
+
+  # Namespaced CRD: lets hub-deployer manage the Image Updater resources.
+  - apiGroups: ["argocd-image-updater.argoproj.io"]
+    resources: ["imageupdaters"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+{% for ns in devops_namespaces %}
+---
+# One RoleBinding per namespace: the write role stays scoped to the hub namespaces, never cluster-wide.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hub-deployer-binding
+  namespace: {{ ns.name }}
+subjects:
+  - kind: ServiceAccount
+    name: argocd-application-controller
+    namespace: argocd
+roleRef:
+  kind: ClusterRole
+  name: hub-deployer
+  apiGroup: rbac.authorization.k8s.io
+{% endfor %}

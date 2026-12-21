@@ -1,0 +1,116 @@
+# ArgoCD chart values, read by the "Deploy ArgoCD" task of init-playbook.yaml.
+# controller.clusterRoleRules empties the chart's rules (hub-deployer takes over).
+# server.clusterRoleRules restricts them to the hub's resources, without Secrets.
+# server.insecure: TLS is terminated by Traefik, through the IngressRoute.
+global:
+  networkPolicy:
+    # The chart's policies are placeholders with no effect (allow from any), and NetworkPolicies are additive:
+    # they prevented our own rules from having any effect. Replaced by ours on the GitOps side, see docs/networkpolicy-argocd.md.
+    create: false
+configs:
+  cm:
+    # Excluded from the cache, to avoid watching objects we never manage (hygiene, not an RBAC requirement).
+    # Add any new third-party group met here.
+    resource.exclusions: |
+      - apiGroups:
+          - hub.traefik.io
+          - trident.netapp.io
+          - gateway.networking.k8s.io
+        kinds:
+          - "*"
+        clusters:
+          - "*"
+    # SSO through GitLab (Dex connector).
+    url: https://{{ argocd_ingress_host }}
+    dex.config: |
+      connectors:
+        - type: gitlab
+          id: gitlab
+          name: GitLab
+          config:
+            baseURL: {{ gitlab_url }}
+            clientID: $argocd-dex-gitlab:clientID
+            clientSecret: $argocd-dex-gitlab:clientSecret
+            groups:
+              - platform-access/hub-viewers
+              - platform-access/hub-developers
+              - platform-access/hub-admins
+  # RBAC mapped on GitLab groups
+  rbac:
+    scopes: '[groups]'
+    policy.csv: |
+      # Developer role: read everywhere + sync/restart in dev on the shop project
+      p, role:hub-developer, applications, sync, shop/*-dev, allow
+      p, role:hub-developer, applications, action/apps/Deployment/restart, shop/*-dev, allow
+      # Uncomment to extend the developer role to the acceptance environments
+      # p, role:hub-developer, applications, sync, shop/*-rec-*, allow
+      # p, role:hub-developer, applications, action/apps/Deployment/restart, shop/*-rec-*, allow
+      g, role:hub-developer, role:readonly
+
+      g, platform-access/hub-viewers, role:readonly
+      g, platform-access/hub-developers, role:hub-developer
+      g, platform-access/hub-admins, role:admin
+controller:
+  clusterRoleRules:
+    enabled: true
+    rules: []
+  serviceAccount:
+    create: true
+    # Must match the name referenced in hub-deployer-rbac.yaml.j2
+    name: argocd-application-controller
+server:
+  insecure: true
+  clusterRoleRules:
+    enabled: true
+    # One block per actual apiGroup, never mixed: RBAC computes a cartesian product, not a precise pairing.
+    rules:
+      - apiGroups: [""]
+        resources: ["configmaps", "serviceaccounts", "services"]
+        verbs: ["delete", "get", "patch"]
+      - apiGroups: ["apps"]
+        resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+        verbs: ["delete", "get", "patch"]
+      - apiGroups: ["batch"]
+        resources: ["jobs", "cronjobs"]
+        verbs: ["delete", "get", "patch"]
+      - apiGroups: ["networking.k8s.io"]
+        resources: ["ingresses"]
+        verbs: ["delete", "get", "patch"]
+      - apiGroups: [""]
+        resources: ["events"]
+        verbs: ["list", "create"]
+      - apiGroups: [""]
+        resources: ["pods", "pods/log"]
+        verbs: ["get"]
+      - apiGroups: ["argoproj.io"]
+        resources: ["applications", "applicationsets"]
+        verbs: ["get", "list", "update", "watch"]
+      - apiGroups: ["batch"]
+        resources: ["jobs"]
+        verbs: ["create"]
+      - apiGroups: ["argoproj.io"]
+        resources: ["workflows"]
+        verbs: ["create"]
+      # Read-only access to the other kinds deployed by the hub: without it, the UI shows these objects in the tree
+      # but their details (manifest, diff, events) do not open. No Secrets, no writes.
+      - apiGroups: ["traefik.io"]
+        resources: ["ingressroutes", "middlewares"]
+        verbs: ["get"]
+      - apiGroups: ["cert-manager.io"]
+        resources: ["certificates"]
+        verbs: ["get"]
+      - apiGroups: ["networking.k8s.io"]
+        resources: ["networkpolicies"]
+        verbs: ["get"]
+      - apiGroups: ["policy"]
+        resources: ["poddisruptionbudgets"]
+        verbs: ["get"]
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        resources: ["roles", "rolebindings"]
+        verbs: ["get"]
+      - apiGroups: [""]
+        resources: ["persistentvolumeclaims"]
+        verbs: ["get"]
+      - apiGroups: ["argocd-image-updater.argoproj.io"]
+        resources: ["imageupdaters"]
+        verbs: ["get"]

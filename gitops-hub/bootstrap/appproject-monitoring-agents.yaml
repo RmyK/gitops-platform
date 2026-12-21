@@ -1,0 +1,18 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: monitoring-agents
+  namespace: argocd
+spec:
+  description: Telemetry agents (Alloy) on the workload clusters, sending to the hub's monitoring stack. The monitoring namespace of these clusters only.
+  # Separate from "hub": "hub" allows a ClusterRoleBinding and only targets the hub; this one only targets monitoring on the workload clusters.
+  sourceRepos:
+    - https://gitlab.example.com/platform/gitops/gitops-hub.git
+    - https://grafana.github.io/helm-charts
+  destinations:
+    - server: https://192.0.2.10:6443   # qual
+      namespace: monitoring
+    - server: https://192.0.2.20:6443   # prod
+      namespace: monitoring
+  # Nothing cluster-wide: the agents' ClusterRole is set by the cluster administrators (we only have namespaced rights there).
+  clusterResourceWhitelist: []

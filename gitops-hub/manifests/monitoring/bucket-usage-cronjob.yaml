@@ -1,0 +1,134 @@
+# Measures how full the monitoring stack's S3 buckets are, every hour.
+# None of the tools (Mimir, Loki, Tempo) knows the actual size of its bucket: it is measured directly in S3.
+#   1. rclone (initContainer) computes the size and object count of each bucket, with each tool's own credentials;
+#   2. promtool pushes the result to Mimir (tenant hub): s3_bucket_used_bytes, s3_bucket_objects, s3_bucket_quota_bytes,
+#      s3_bucket_measure_ok. Used by the "Stack health" dashboard and the alerts of monitoring-content/rules/mimir/hub/stack.yaml.
+# The quotas are written below (QUOTAS, in decimal GB, 1 GB = 10^9 bytes): update them if the storage quotas change.
+# See docs/monitoring.md, "S3 bucket usage".
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: bucket-usage
+  namespace: monitoring
+spec:
+  schedule: "7 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            # Selected by the NetworkPolicy allow-bucket-usage-s3 (egress to S3).
+            app.kubernetes.io/name: bucket-usage
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          volumes:
+            - name: work
+              emptyDir: {}
+          initContainers:
+            - name: measure
+              image: rclone/rclone:1.76.1
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              # Credentials of each bucket: the same Secrets as the tools, prefixed to avoid collisions
+              # (mimir-s3 and loki-s3 both have RULER_* keys).
+              envFrom:
+                - secretRef:
+                    name: mimir-s3
+                  prefix: MIMIR_
+                - secretRef:
+                    name: loki-s3
+                  prefix: LOKI_
+                - secretRef:
+                    name: tempo-s3
+                  prefix: TEMPO_
+              env:
+                - name: HOME
+                  value: /work
+                - name: RCLONE_CONFIG
+                  value: /work/rclone.conf
+                - name: RCLONE_CACHE_DIR
+                  value: /work/cache
+                - name: RCLONE_CONFIG_S3_TYPE
+                  value: s3
+                - name: RCLONE_CONFIG_S3_PROVIDER
+                  value: Other
+                - name: RCLONE_CONFIG_S3_ENDPOINT
+                  value: https://s3.example.com
+                - name: RCLONE_CONFIG_S3_REGION
+                  value: us-east-1
+                - name: RCLONE_CONFIG_S3_FORCE_PATH_STYLE
+                  value: "true"
+              command: ["sh", "-c"]
+              args:
+                - |
+                  F=/work/metrics.prom
+                  : > "$RCLONE_CONFIG"
+                  # bucket  key id variable  secret variable  quota in GB
+                  QUOTAS="
+                  mimir-blocks       MIMIR_BLOCKS_ACCESS_KEY_ID        MIMIR_BLOCKS_SECRET_ACCESS_KEY        40
+                  mimir-ruler        MIMIR_RULER_ACCESS_KEY_ID         MIMIR_RULER_SECRET_ACCESS_KEY         1
+                  mimir-alertmanager MIMIR_ALERTMANAGER_ACCESS_KEY_ID  MIMIR_ALERTMANAGER_SECRET_ACCESS_KEY  1
+                  loki-chunks        LOKI_CHUNKS_ACCESS_KEY_ID         LOKI_CHUNKS_SECRET_ACCESS_KEY         40
+                  loki-ruler         LOKI_RULER_ACCESS_KEY_ID          LOKI_RULER_SECRET_ACCESS_KEY          1
+                  tempo-traces       TEMPO_TRACES_ACCESS_KEY_ID        TEMPO_TRACES_SECRET_ACCESS_KEY        60
+                  "
+                  echo "$QUOTAS" | while read -r bucket id secret quota; do
+                    [ -n "$bucket" ] || continue
+                    # Indirect variable read. Never "$$" in this script: Kubernetes replaces it with "$"
+                    # in a container's args, before the shell even runs.
+                    eval "export RCLONE_CONFIG_S3_ACCESS_KEY_ID=\"\${$id}\" RCLONE_CONFIG_S3_SECRET_ACCESS_KEY=\"\${$secret}\""
+                    echo "s3_bucket_quota_bytes{bucket=\"$bucket\"} ${quota}000000000" >> "$F"
+                    if r=$(rclone size --json "s3:$bucket" 2>&1); then
+                      bytes=$(echo "$r" | sed -n 's/.*"bytes":\([0-9]*\).*/\1/p')
+                      objects=$(echo "$r" | sed -n 's/.*"count":\([0-9]*\).*/\1/p')
+                      echo "s3_bucket_used_bytes{bucket=\"$bucket\"} $bytes" >> "$F"
+                      echo "s3_bucket_objects{bucket=\"$bucket\"} $objects" >> "$F"
+                      echo "s3_bucket_measure_ok{bucket=\"$bucket\"} 1" >> "$F"
+                      echo "$bucket: $bytes bytes, $objects objects"
+                    else
+                      # Isolated failure: the other buckets are still measured. Alert BucketUsageMeasureFailing.
+                      echo "s3_bucket_measure_ok{bucket=\"$bucket\"} 0" >> "$F"
+                      echo "$bucket: FAILED: $r"
+                    fi
+                  done
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+          containers:
+            - name: push
+              image: prom/prometheus:v3.17.0
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              command: ["/bin/promtool"]
+              args:
+                - push
+                - metrics
+                - --header=X-Scope-OrgID=hub
+                - --label=job=bucket-usage
+                # Same label as the metrics collected by Alloy (external_labels).
+                - --label=cluster=hub
+                # promtool appends the path to the address itself (/api/v1/write by default): Mimir's is /api/v1/push.
+                - --remote-write.path=/api/v1/push
+                - http://mimir-gateway.monitoring.svc.cluster.local
+                - /work/metrics.prom
+              volumeMounts:
+                - name: work
+                  mountPath: /work

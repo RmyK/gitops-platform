@@ -1,0 +1,12 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: flagsmith-secret-tls
+  namespace: flagsmith
+spec:
+  secretName: flagsmith-secret-tls
+  dnsNames:
+    - flagsmith.devops.example.com
+  issuerRef:
+    name: letsencrypt-dev
+    kind: ClusterIssuer

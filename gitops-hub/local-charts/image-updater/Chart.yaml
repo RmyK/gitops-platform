@@ -1,0 +1,4 @@
+apiVersion: v2
+name: image-updater
+description: ImageUpdater resources of the application's dev environment, generated from a list of services
+version: 1.0.0
